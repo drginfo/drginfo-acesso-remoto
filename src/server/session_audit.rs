@@ -6,7 +6,7 @@
 //! Falhas são registradas em log e não interrompem a conexão (fail-open).
 
 use chrono::{DateTime, Duration, Utc};
-use hbb_common::ResultType;
+use hbb_common::{log, ResultType};
 use serde_json::{json, Value};
 use std::{
     fs::{self, OpenOptions},

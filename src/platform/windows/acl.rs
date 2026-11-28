@@ -1,7 +1,7 @@
 // https://learn.microsoft.com/en-us/windows/win32/secgloss/security-glossary
 
 use super::{read_token_user_buffer, wide_string, ResultType};
-use hbb_common::{anyhow::anyhow, bail};
+use hbb_common::{anyhow::anyhow, bail, log};
 use std::{
     fs, io,
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
