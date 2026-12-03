@@ -43,6 +43,22 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc --lib --features drg-c1-lab drg_identity_windows::tests::dpapi_roundtrip_current_account -- --exact --nocapture 2>&1 | Tee-Object -FilePath mel023-windows.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Path mel023-windows.log -Pattern '1 passed; 0 failed' -Quiet)) { throw 'Expected DPAPI test did not pass' }
+      - name: Export exact native test executable for isolated VM
+        shell: pwsh
+        run: |
+          $line = Select-String -Path mel023-windows.log -Pattern 'Running unittests src.lib[.]rs \((.+\.exe)\)' | Select-Object -Last 1
+          if (-not $line) { throw 'Native test executable not identified' }
+          $exe = $line.Matches[0].Groups[1].Value
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Native test executable missing' }
+          New-Item -ItemType Directory -Path mel023-vm -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination mel023-vm/identity-lab.exe
+          (Get-FileHash mel023-vm/identity-lab.exe -Algorithm SHA256).Hash | Set-Content mel023-vm/identity-lab.sha256
+      - name: Preserve VM test artifact (not a distribution binary)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: DRGinfo-MEL023-Identity-VM-${{ github.run_id }}
+          path: mel023-vm/
+          if-no-files-found: error
       - name: Preserve diagnostic evidence (no distribution binary)
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

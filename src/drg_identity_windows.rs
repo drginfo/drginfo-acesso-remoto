@@ -263,3 +263,53 @@ mod tests {
         assert_eq!(load_at(&path, &pubkey).unwrap().public_key(), pubkey);
     }
 }
+
+// Homologacao em VM descartavel, sem tocar na chave operacional STORE.
+#[cfg(test)]
+mod persistence_lab {
+    use super::*;
+    #[test]
+    #[ignore = "requires isolated Windows VM and explicit phase"]
+    fn registry_persistence_phases() {
+        let raw = std::env::var("DRG_ID_LAB_UUID").expect("lab UUID required");
+        let id = uuid::Uuid::parse_str(&raw).expect("invalid lab UUID");
+        assert!(!id.is_nil());
+        let path = format!(r"SOFTWARE\DRGinfo-Identity-Lab-{}", id);
+        let phase = std::env::var("DRG_ID_LAB_PHASE").expect("phase required");
+        if phase == "user-denied" {
+            assert!(require_system().is_err(), "must run as non-SYSTEM");
+            let mut h = ptr::null_mut();
+            let rc = unsafe { RegOpenKeyExW(HKLM, wide(&path).as_ptr(), 0, KEY_READ | VIEW64, &mut h) };
+            if rc == 0 { drop(Key(h)); }
+            assert_eq!(rc, 5, "expected ERROR_ACCESS_DENIED, not a missing key");
+            println!("OK: non-SYSTEM registry read denied");
+            return;
+        }
+        require_system().expect("LocalSystem required");
+        if phase == "create" {
+            let public = provision_at(&path).unwrap();
+            assert_eq!(load_at(&path, &public).unwrap().public_key(), public);
+            assert!(matches!(provision_at(&path), Err("identity_store_already_exists")));
+            println!("DRG_LAB_PUBLIC={}", hex::encode(public));
+            println!("OK: created, ACL validated, duplicate refused");
+            return;
+        }
+        let raw = std::env::var("DRG_ID_LAB_PUBLIC").expect("expected public key required");
+        let public: [u8;32] = hex::decode(raw).expect("invalid public hex").try_into().expect("invalid public length");
+        let identity = load_at(&path, &public).expect("expected identity and ACL required");
+        let msg = b"DRGinfo/MEL023/windows-persistence-lab/v1";
+        let sig = identity.sign(msg).unwrap();
+        assert!(crate::drg_authorization::identity::verify(&public, msg, &sig));
+        let mut wrong = public; wrong[0] ^= 1;
+        assert!(matches!(load_at(&path, &wrong), Err("identity_public_key_mismatch")));
+        match phase.as_str() {
+            "check" => println!("OK: same identity, ACL and signature verified"),
+            "cleanup" => {
+                assert_eq!(unsafe { RegDeleteKeyExW(HKLM, wide(&path).as_ptr(), VIEW64, 0) }, 0);
+                assert!(load_at(&path, &public).is_err());
+                println!("OK: only matching lab key removed");
+            }
+            _ => panic!("invalid phase"),
+        }
+    }
+}
