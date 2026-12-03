@@ -1,0 +1,24 @@
+warning: patch for the non root package will be ignored, specify patch at the workspace root:
+package:   /home/daniel/projetos/drginfo-rustdesk-fork/libs/hbb_common/Cargo.toml
+workspace: /home/daniel/projetos/drginfo-rustdesk-fork/Cargo.toml
+===== TESTE ISOLADO DE IDENTIDADE =====
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running unittests src/lib.rs (libs/drg-authorization/target/debug/build/drg-authorization/6d00abad5627f24f/out/drg_authorization-6d00abad5627f24f)
+
+running 1 test
+test identity::tests::identity_roundtrip_and_rejection ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+===== MEL023E3.1 IDENTIDADE CRIPTOGRAFICA APROVADA =====
+ M Cargo.lock
+ M libs/drg-authorization/Cargo.toml
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.1-IDENTIDADE.md
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.1-v1.0-identidade.sh
+?? libs/drg-authorization/src/identity.rs
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.1-20261203T200222Z.log =====
