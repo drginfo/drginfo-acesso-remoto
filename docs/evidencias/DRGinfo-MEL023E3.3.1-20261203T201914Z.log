@@ -1,0 +1,17 @@
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running unittests src/lib.rs (libs/drg-authorization/target/debug/build/drg-authorization/b5376e755616f238/out/drg_authorization-b5376e755616f238)
+
+running 1 test
+test negotiation::tests::c2_wire_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+===== MEL023E3.3.1 ADAPTADOR C2 APROVADO EM TESTE ISOLADO =====
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.3.1-ADAPTADOR-C2.md
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.3.1-v1.0-adaptador.sh
+?? libs/drg-authorization/src/negotiation.rs
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.3.1-20261203T201914Z.log =====

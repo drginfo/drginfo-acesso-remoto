@@ -1,0 +1,24 @@
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.44s
+OK: dois registros C1 como pre-requisito
+C2: RequestRelay com UUID canonico, chave publica e secure
+C2: terceira concessao emitida; aguardando encaminhamento ou resposta HBBS
+OK: UUID da sessao e endereco HBBR escolhido pelo servidor conferidos
+OK: iniciador Rust obteve grant C2 HTTP e HBBS encaminhou RequestRelay ao destinatario correto
+OK: ticket nao nulo e UUID do solicitante vinculados ao encaminhamento
+===== MEL023E3.3.3 INICIACAO REQUESTRELAY APROVADA EM LABORATORIO =====
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.3.1-ADAPTADOR-C2.md
+?? docs/MEL023E3.3.2-PUNCHHOLE.md
+?? docs/MEL023E3.3.3-REQUESTRELAY.md
+?? libs/drg-authorization/examples/lab_c2_punch.rs
+?? libs/drg-authorization/examples/lab_c2_relay.rs
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.3.1-v1.0-adaptador.sh
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.3.2-v1.1-punchhole.sh
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.3.3-v1.0-requestrelay.sh
+?? libs/drg-authorization/src/negotiation.rs
+?? libs/drg-authorization/tests/lab_c2_punch.py
+?? libs/drg-authorization/tests/lab_c2_relay.py
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.3.3-v1.0-20261203T202643Z.log =====

@@ -294,3 +294,6 @@ pub mod identity;
 
 /// Registro autenticado C1, sem dependencia do motor RustDesk.
 pub mod registration;
+
+/// Negociacao autenticada C2, independente do transporte.
+pub mod negotiation;
