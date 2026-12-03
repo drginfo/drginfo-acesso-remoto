@@ -2373,6 +2373,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f25c0e292a7ca6d6498557ff1df68f32c99850012b6ea401cf8daf771f22ff53"
 
 [[package]]
+name = "drg-authorization"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "reqwest",
+ "serde 1.0.228",
+ "serde_json 1.0.118",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "drm"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7089,6 +7101,7 @@ dependencies = [
  "default-net",
  "dispatch",
  "docopt",
+ "drg-authorization",
  "enigo",
  "errno",
  "evdev",

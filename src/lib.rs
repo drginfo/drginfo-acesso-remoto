@@ -78,3 +78,6 @@ pub mod privacy_mode;
 pub mod virtual_display_manager;
 
 mod kcp_stream;
+
+// DRGinfo MEL023E2 - autorizacao experimental.
+pub mod drg_authorization;

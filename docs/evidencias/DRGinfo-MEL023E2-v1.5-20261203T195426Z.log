@@ -1,0 +1,91 @@
+===== COMPILACAO DO TESTE ISOLADO =====
+   Compiling libc v0.2.171
+   Compiling pin-project-lite v0.2.14
+   Compiling bytes v1.11.1
+   Compiling futures-core v0.3.31
+   Compiling itoa v1.0.11
+   Compiling fnv v1.0.7
+   Compiling cfg-if v1.0.0
+   Compiling once_cell v1.19.0
+   Compiling zeroize v1.8.1
+   Compiling percent-encoding v2.3.1
+   Compiling pin-utils v0.1.0
+   Compiling tinyvec_macros v0.1.1
+   Compiling untrusted v0.9.0
+   Compiling futures-task v0.3.31
+   Compiling tinyvec v1.6.1
+   Compiling rustls-pki-types v1.15.1
+   Compiling typenum v1.17.0
+   Compiling tower-service v0.3.3
+   Compiling try-lock v0.2.5
+   Compiling futures-util v0.3.31
+   Compiling serde_core v1.0.228
+   Compiling want v0.3.1
+   Compiling httparse v1.10.1
+   Compiling mio v1.0.3
+   Compiling socket2 v0.5.10
+   Compiling http v1.3.1
+   Compiling getrandom v0.2.15
+   Compiling generic-array v0.14.7
+   Compiling ring v0.17.14
+   Compiling unicode-normalization v0.1.23
+   Compiling tokio v1.44.2
+   Compiling tracing-core v0.1.34
+   Compiling form_urlencoded v1.2.1
+   Compiling futures-channel v0.3.31
+   Compiling http-body v1.0.1
+   Compiling smallvec v1.15.1
+   Compiling subtle v2.6.1
+   Compiling atomic-waker v1.1.2
+   Compiling unicode-bidi v0.3.15
+   Compiling tracing v0.1.41
+   Compiling sync_wrapper v1.0.2
+   Compiling tower-layer v0.3.3
+   Compiling ryu v1.0.18
+   Compiling base64 v0.22.1
+   Compiling ipnet v2.11.0
+   Compiling crypto-common v0.1.6
+   Compiling block-buffer v0.10.4
+   Compiling webpki-roots v1.0.12
+   Compiling idna v0.5.0
+   Compiling bitflags v2.9.1
+   Compiling digest v0.10.7
+   Compiling http-body-util v0.1.3
+   Compiling rustls-webpki v0.103.16
+   Compiling log v0.4.22
+   Compiling cpufeatures v0.2.12
+   Compiling sha2 v0.10.8
+   Compiling url v2.5.2
+   Compiling serde v1.0.228
+   Compiling uuid v1.16.0
+   Compiling hex v0.4.3
+   Compiling rustls v0.23.28
+   Compiling serde_urlencoded v0.7.1
+   Compiling serde_json v1.0.118
+   Compiling hyper v1.7.0
+   Compiling tower v0.5.2
+   Compiling tower-http v0.6.11
+   Compiling hyper-util v0.1.17
+   Compiling tokio-rustls v0.26.0
+   Compiling hyper-rustls v0.27.7
+   Compiling reqwest v0.12.28
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.76s
+===== INTEROPERABILIDADE RUST/DJANGO =====
+Forbidden: /api/v1/access/grants
+OK: Rust -> Central: solicitacao Ed25519 valida
+OK: Central -> Rust: concessao e assinatura verificadas
+OK: Python: contexto binario e prova Ed25519 do dispositivo
+OK: assinatura de dispositivo incorreta rejeitada (HTTP 403)
+OK: chave publica incorreta da Central rejeitada no Rust
+OK: validade maxima 30 segundos; auditoria 2 aceitas / 1 negada
+===== MEL023E2 INTEROPERABILIDADE APROVADA =====
+ M src/lib.rs
+?? docs/MEL023E2-AUTORIZACAO-CLIENTE.md
+?? docs/MEL023E2-DECISAO-MODULAR.md
+?? docs/MEL023E2-INTEROPERABILIDADE.md
+?? libs/drg-authorization/
+?? script
+?? src/common.rs.bak-p4
+?? src/drg_authorization.rs
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E2-v1.5-20261203T195426Z.log =====
