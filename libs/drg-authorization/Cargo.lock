@@ -131,6 +131,7 @@ dependencies = [
 name = "drg-authorization"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "hex",
  "reqwest",
  "ring",

@@ -291,3 +291,6 @@ where
 
 /// Identidade criptografica individual DRGinfo.
 pub mod identity;
+
+/// Registro autenticado C1, sem dependencia do motor RustDesk.
+pub mod registration;

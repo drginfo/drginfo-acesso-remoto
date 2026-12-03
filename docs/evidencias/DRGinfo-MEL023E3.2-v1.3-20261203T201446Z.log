@@ -1,0 +1,20 @@
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.47s
+Protobuf C1: RegisterPeer=6; resposta=7; request_pk=2
+OK: RegisterPeer autenticado via UDP no mesmo socket do RegisterPk; HBBS nao solicitou nova chave
+OK: Central emitiu duas concessoes (pre-requisito e RegisterPeer)
+===== MEL023E3.2 REGISTERPEER APROVADO EM LABORATORIO =====
+ M libs/drg-authorization/Cargo.lock
+ M libs/drg-authorization/Cargo.toml
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.2-REGISTRO-HBBS.md
+?? libs/drg-authorization/examples/lab_c1.rs
+?? libs/drg-authorization/examples/lab_c1_peer.rs
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.2-v1.2-registro.sh
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.2-v1.3-registro.sh
+?? libs/drg-authorization/src/registration.rs
+?? libs/drg-authorization/tests/lab_c1.py
+?? libs/drg-authorization/tests/lab_c1_peer.py
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.2-v1.3-20261203T201446Z.log =====

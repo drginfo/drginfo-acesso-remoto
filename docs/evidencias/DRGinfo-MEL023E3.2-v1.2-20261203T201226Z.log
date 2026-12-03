@@ -1,0 +1,23 @@
+warning: patch for the non root package will be ignored, specify patch at the workspace root:
+package:   /home/daniel/projetos/drginfo-rustdesk-fork/libs/hbb_common/Cargo.toml
+workspace: /home/daniel/projetos/drginfo-rustdesk-fork/Cargo.toml
+===== COMPILACAO ISOLADA C1 =====
+   Compiling drg-authorization v0.1.0 (/home/daniel/projetos/drginfo-rustdesk-fork/libs/drg-authorization)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.22s
+===== REGISTRO UDP C1 REAL =====
+Protobuf C1: HealthCheck=26; token=1
+OK: cliente Rust registrou RegisterPk no HBBS C1 via UDP e Central HTTP
+Forbidden: /api/v1/access/grants
+OK: identidade revogada nao obteve grant; nenhum fallback
+===== MEL023E3.2 REGISTERPK APROVADO EM LABORATORIO =====
+ M libs/drg-authorization/Cargo.lock
+ M libs/drg-authorization/Cargo.toml
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.2-REGISTRO-HBBS.md
+?? libs/drg-authorization/examples/lab_c1.rs
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.2-v1.2-registro.sh
+?? libs/drg-authorization/src/registration.rs
+?? libs/drg-authorization/tests/lab_c1.py
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.2-v1.2-20261203T201226Z.log =====
