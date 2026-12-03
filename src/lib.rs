@@ -81,3 +81,23 @@ mod kcp_stream;
 
 // DRGinfo MEL023E2 - autorizacao experimental.
 pub mod drg_authorization;
+
+// DRGinfo MEL023E3.5.2: custodia Windows (sem ativacao automatica).
+#[cfg(target_os = "windows")]
+mod drg_identity_windows;
+
+// DRGinfo MEL023E3.5.3: vinculacao administrativa experimental.
+#[cfg(target_os = "windows")]
+mod drg_provisioning_windows;
+
+// DRGinfo MEL023E3.5.4: mediador C1 exclusivo de laboratorio Windows.
+#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+mod drg_c1_windows;
+
+// DRGinfo MEL023E3.5.5: negociacao C2 experimental, sem abrir sessoes.
+#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+mod drg_c2_windows;
+
+// DRGinfo MEL023E3.5.6: ingresso D1 experimental.
+#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+mod drg_d1_windows;

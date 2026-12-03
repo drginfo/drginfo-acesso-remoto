@@ -387,6 +387,10 @@ impl Client {
         ),
         (i32, String),
     )> {
+        #[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+        {
+            bail!("DRGinfo: C1 laboratory only; outgoing sessions disabled");
+        }
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);

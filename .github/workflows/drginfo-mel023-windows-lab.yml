@@ -1,0 +1,52 @@
+name: DRGinfo MEL023 Windows x64 LAB
+on:
+  push:
+    branches: [feature/mel023-windows-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-lab:
+    if: github.ref == 'refs/heads/feature/mel023-windows-lab'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Toolchain and lockfile
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc -Vv
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Setup vcpkg (same revision as diagnostic pipeline)
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+      - name: Install native dependencies
+        shell: bash
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Compile experimental library and run current-account DPAPI test
+        shell: pwsh
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc --lib --features drg-c1-lab drg_identity_windows::tests::dpapi_roundtrip_current_account -- --exact --nocapture 2>&1 | Tee-Object -FilePath mel023-windows.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Path mel023-windows.log -Pattern '1 passed; 0 failed' -Quiet)) { throw 'Expected DPAPI test did not pass' }
+      - name: Preserve diagnostic evidence (no distribution binary)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: DRGinfo-MEL023-Windows-LAB-${{ github.run_id }}
+          path: mel023-windows.log
+          if-no-files-found: warn

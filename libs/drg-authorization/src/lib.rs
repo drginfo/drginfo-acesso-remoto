@@ -300,3 +300,6 @@ pub mod negotiation;
 
 /// Admissao autenticada D1, independente do transporte.
 pub mod relay_join;
+
+/// Contrato de provisionamento administrativo.
+pub mod provisioning;

@@ -311,6 +311,12 @@ impl RendezvousMediator {
         log::info!("server restart");
     }
 
+    #[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+    pub async fn start_all() {
+        crate::drg_c1_windows::run().await;
+    }
+
+    #[cfg(not(all(target_os = "windows", feature = "drg-c1-lab")))]
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
