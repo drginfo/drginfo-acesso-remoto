@@ -1,0 +1,39 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+OK: dois registros C1 como pre-requisito
+C2: RequestRelay com UUID canonico, chave publica e secure
+C2: terceira concessao emitida; aguardando encaminhamento ou resposta HBBS
+OK: UUID da sessao e endereco HBBR escolhido pelo servidor conferidos
+OK: iniciador Rust obteve grant C2 HTTP e HBBS encaminhou RequestRelay ao destinatario correto
+OK: ticket nao nulo e UUID do solicitante vinculados ao encaminhamento
+OK: resposta Rust do destinatario aceita e entregue ao iniciador original
+OK: comprovante HBBS Ed25519 vinculado a sessao, duas identidades, audiencia HBBR e prazo
+OK: primeira identidade autorizada; waiting
+OK: duas concessoes RelayJoin independentes; ready em ambas as pontas; comprovante consumido
+OK: TCP/TCP bidirecional: 393216 bytes integros
+OK: sessao consumida recusada apos desconexao
+C2: RequestRelay com UUID canonico, chave publica e secure
+C2: terceira concessao emitida; aguardando encaminhamento ou resposta HBBS
+OK: UUID da sessao e endereco HBBR escolhido pelo servidor conferidos
+OK: iniciador Rust obteve grant C2 HTTP e HBBS encaminhou RequestRelay ao destinatario correto
+OK: ticket nao nulo e UUID do solicitante vinculados ao encaminhamento
+OK: resposta Rust do destinatario aceita e entregue ao iniciador original
+OK: comprovante HBBS Ed25519 vinculado a sessao, duas identidades, audiencia HBBR e prazo
+OK: primeira identidade autorizada; waiting
+OK: duas concessoes RelayJoin independentes; ready em ambas as pontas; comprovante consumido
+OK: WebSocket/TCP bidirecional: 3072 bytes integros
+OK: sessao consumida recusada apos desconexao
+===== MEL023E3.4.3 TRANSFERENCIA BIDIRECIONAL HBBR APROVADA EM LABORATORIO =====
+ M libs/drg-authorization/src/lib.rs
+?? docs/MEL023E3.4.1-ADAPTADOR-D1.md
+?? docs/MEL023E3.4.2-INGRESSO-HBBR.md
+?? docs/MEL023E3.4.3-TRANSFERENCIA-HBBR.md
+?? libs/drg-authorization/examples/lab_d1_join.rs
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.4.1-v1.0-adaptador.sh
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.4.2-v1.0-ingresso.sh
+?? libs/drg-authorization/scripts/DRGinfo-MEL023E3.4.3-v1.0-transferencia.sh
+?? libs/drg-authorization/src/relay_join.rs
+?? libs/drg-authorization/tests/lab_d1_join.py
+?? libs/drg-authorization/tests/lab_d1_transfer.py
+?? script
+?? src/common.rs.bak-p4
+===== FIM: status 0 | LOG: /home/daniel/Downloads/DRGinfo-MEL023E3.4.3-v1.0-20261203T204000Z.log =====

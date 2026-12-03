@@ -297,3 +297,6 @@ pub mod registration;
 
 /// Negociacao autenticada C2, independente do transporte.
 pub mod negotiation;
+
+/// Admissao autenticada D1, independente do transporte.
+pub mod relay_join;
