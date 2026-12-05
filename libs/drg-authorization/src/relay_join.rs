@@ -70,3 +70,25 @@ mod tests {
         assert_eq!(RelayJoin::new(a,s,t,session,vec![1;MAX_PAYLOAD]).unwrap().grant_frame([7;32],[8;32],100,130,[9;64],[10;64]).len(),4096);
     }
 }
+
+impl RelayJoin {
+    pub fn challenge_frame_v2(&self) -> Result<Vec<u8>,String> {
+        if self.payload.len() > 4096 - 57 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let mut frame=self.challenge_frame(); frame[..8].copy_from_slice(b"DRG24D1\0"); Ok(frame)
+    }
+    pub async fn authorize_v2(self, central_port:u16, challenge: &[u8], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        if challenge.len()!=73 || &challenge[..9]!=b"DRG24D1\0\x03" { return Err("invalid_relay_challenge_v2".into()); }
+        let nonce: [u8;32]=challenge[9..41].try_into().unwrap();
+        let digest: [u8;32]=challenge[41..73].try_into().unwrap();
+        let ctx=self.context(nonce,digest);
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs();
+        binding.check_time(now)?;
+        if ctx.subject!=binding.subject() || ctx.audience!=binding.hbbr_audience() || identity.public_key()!=*binding.device_key() || nonce==[0;32] { return Err("v2_binding_mismatch".into()); }
+        if self.payload.len() > 4096 - 57 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let reference=crate::grant_v2_wire::BindingRef::new(binding.generation(),*binding.digest())?;
+        let grant=crate::transport_v2::request_grant_v2(central_port,&ctx,identity,binding.grant_issuer(),reference).await?;
+        let mut frame=self.header(2); frame[..8].copy_from_slice(b"DRG24D1\0");
+        frame.extend_from_slice(&nonce); frame.extend_from_slice(&grant.grant); frame.extend_from_slice(&grant.issuer_signature); frame.extend_from_slice(&grant.device_signature); frame.extend_from_slice(&self.payload);
+        Ok(frame)
+    }
+}

@@ -303,3 +303,11 @@ pub mod relay_join;
 
 /// Contrato de provisionamento administrativo.
 pub mod provisioning;
+
+/// DRGinfo: codec v2, sem ativacao operacional.
+pub mod grant_v2_wire;
+
+pub mod transport_v2;
+
+/// DRGinfo: signed provisioning v2; lab only.
+pub mod provisioning_v2;

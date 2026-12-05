@@ -71,3 +71,22 @@ mod tests {
         assert_eq!(Negotiation::request(a,s,t,Operation::PunchHole,vec![1;MAX_PAYLOAD]).unwrap().grant_frame([7;32],[8;32],100,130,[9;64],[10;64]).len(),4096);
     }
 }
+
+impl Negotiation {
+    pub fn challenge_frame_v2(&self) -> Result<Vec<u8>,String> {
+        if self.payload.len() > 4096 - 73 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let mut frame=self.challenge_frame(); frame[..8].copy_from_slice(b"DRG24C2\0"); Ok(frame)
+    }
+    pub async fn authorize_v2(self, central_port:u16, nonce: [u8;32], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        let ctx=self.context(nonce);
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs();
+        binding.check_time(now)?;
+        if ctx.subject!=binding.subject() || ctx.audience!=binding.hbbs_audience() || identity.public_key()!=*binding.device_key() || nonce==[0;32] { return Err("v2_binding_mismatch".into()); }
+        if self.payload.len() > 4096 - 73 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let reference=crate::grant_v2_wire::BindingRef::new(binding.generation(),*binding.digest())?;
+        let grant=crate::transport_v2::request_grant_v2(central_port,&ctx,identity,binding.grant_issuer(),reference).await?;
+        let mut frame=self.header(2); frame[..8].copy_from_slice(b"DRG24C2\0");
+        frame.extend_from_slice(&nonce); frame.extend_from_slice(&grant.grant); frame.extend_from_slice(&grant.issuer_signature); frame.extend_from_slice(&grant.device_signature); frame.extend_from_slice(&self.payload);
+        Ok(frame)
+    }
+}
