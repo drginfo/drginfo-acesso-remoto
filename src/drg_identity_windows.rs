@@ -313,3 +313,240 @@ mod persistence_lab {
         }
     }
 }
+
+// MEL023E3.5.8.2: armazenamento de dados publicos assinados, experimental.
+// Reutiliza a politica SYSTEM ja homologada; nao armazena a ancora.
+const BINDING_STORE: &str = r"SOFTWARE\DRGinfo-AcessoRemoto-Binding-v1";
+const BINDING_VALUE: &str = "SignedRecordV1";
+const BINDING_MAX: usize = 4096 + 64;
+
+#[allow(dead_code)]
+pub(crate) fn write_binding_once(data: &[u8]) -> Result<()> {
+    require_system()?;
+    if data.len() <= 64 || data.len() > BINDING_MAX { return Err("binding_size"); }
+    let policy = wide(POLICY);
+    let mut descriptor = Local(ptr::null_mut());
+    let mut h = ptr::null_mut();
+    let mut disposition = 0;
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(policy.as_ptr(), 1, &mut descriptor.0, ptr::null_mut()) == 0 {
+            return Err("binding_acl_create_failed");
+        }
+        let sa = SecurityAttributes { len: mem::size_of::<SecurityAttributes>() as u32, descriptor: descriptor.0, inherit: 0 };
+        if RegCreateKeyExW(HKLM, wide(BINDING_STORE).as_ptr(), 0, ptr::null_mut(), 0,
+            KEY_READ | KEY_WRITE | VIEW64, &sa, &mut h, &mut disposition) != 0 {
+            return Err("binding_store_create_failed");
+        }
+    }
+    let key = Key(h);
+    if disposition != 1 { return Err("binding_store_already_exists"); }
+    validate_acl(&key)?;
+    unsafe {
+        if RegSetValueExW(key.0, wide(BINDING_VALUE).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) != 0
+            || RegFlushKey(key.0) != 0 { return Err("binding_store_write_failed"); }
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) fn read_binding() -> Result<Vec<u8>> {
+    require_system()?;
+    let mut h = ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKLM, wide(BINDING_STORE).as_ptr(), 0, KEY_READ | VIEW64, &mut h) } != 0 {
+        return Err("binding_store_unavailable");
+    }
+    let key = Key(h);
+    validate_acl(&key)?;
+    let mut data = vec![0u8; BINDING_MAX];
+    let (mut kind, mut len) = (0, BINDING_MAX as u32);
+    if unsafe { RegQueryValueExW(key.0, wide(BINDING_VALUE).as_ptr(), ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut len) } != 0
+        || kind != 3 || len <= 64 || len as usize > BINDING_MAX { return Err("binding_store_invalid"); }
+    data.truncate(len as usize);
+    Ok(data)
+}
+
+
+// MEL023E3.5.8.2 v2: independent signed binding store; no legacy fallback.
+mod binding_v2_store {
+    use super::*;
+    use crate::drg_authorization::provisioning_v2::BindingV2;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    const PATH: &str = r"SOFTWARE\DRGinfo-AcessoRemoto-Binding-v2";
+    const VALUE_V2: &str = "SignedRecordV2";
+    const LOCK: &str = r"Global\DRGinfo-AcessoRemoto-Binding-v2-2b2ae6c5";
+    const MAX: usize = 4160;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(sa: *const SecurityAttributes, owner: i32, name: *const u16) -> Handle;
+        fn WaitForSingleObject(handle: Handle, ms: u32) -> u32;
+        fn ReleaseMutex(handle: Handle) -> i32;
+    }
+    struct Guard(Handle);
+    impl Drop for Guard {
+        fn drop(&mut self) { unsafe { ReleaseMutex(self.0); CloseHandle(self.0); } }
+    }
+    fn lock() -> Result<Guard> {
+        require_system()?;
+        let mut sd = Local(ptr::null_mut());
+        let policy = wide("O:SYD:P(A;;GA;;;SY)");
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(policy.as_ptr(), 1, &mut sd.0, ptr::null_mut()) == 0 {
+                return Err("binding_v2_mutex_acl");
+            }
+            let sa = SecurityAttributes { len: mem::size_of::<SecurityAttributes>() as u32, descriptor: sd.0, inherit: 0 };
+            let h = CreateMutexW(&sa, 0, wide(LOCK).as_ptr());
+            if h.is_null() { return Err("binding_v2_mutex_create"); }
+            match WaitForSingleObject(h, 10000) {
+                0 => Ok(Guard(h)),
+                0x80 => { drop(Guard(h)); Err("binding_v2_mutex_abandoned") },
+                _ => { CloseHandle(h); Err("binding_v2_mutex_wait") }
+            }
+        }
+    }
+    fn now() -> Result<u64> {
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|t| t.as_secs()).map_err(|_| "binding_v2_clock")
+    }
+    fn open(path: &str, create: bool) -> Result<Key> {
+        let mut h = ptr::null_mut();
+        let path = wide(path);
+        if create {
+            let mut sd = Local(ptr::null_mut());
+            let mut disposition = 0;
+            unsafe {
+                if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(POLICY).as_ptr(), 1, &mut sd.0, ptr::null_mut()) == 0 { return Err("binding_v2_acl_create"); }
+                let sa = SecurityAttributes { len: mem::size_of::<SecurityAttributes>() as u32, descriptor: sd.0, inherit: 0 };
+                if RegCreateKeyExW(HKLM, path.as_ptr(), 0, ptr::null_mut(), 0, KEY_READ | KEY_WRITE | VIEW64, &sa, &mut h, &mut disposition) != 0 { return Err("binding_v2_create"); }
+            }
+        } else if unsafe { RegOpenKeyExW(HKLM, path.as_ptr(), 0, KEY_READ | VIEW64, &mut h) } != 0 { return Err("binding_v2_unavailable"); }
+        let key = Key(h);
+        validate_acl(&key)?;
+        Ok(key)
+    }
+    fn read(key: &Key) -> Result<Option<Vec<u8>>> {
+        let mut data = vec![0u8; MAX];
+        let (mut kind, mut len) = (0, MAX as u32);
+        let rc = unsafe { RegQueryValueExW(key.0, wide(VALUE_V2).as_ptr(), ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut len) };
+        if rc == 2 { return Ok(None); } // missing value only; access denied is not absence
+        if rc != 0 || kind != 3 || len <= 64 || len as usize > MAX { return Err("binding_v2_corrupt"); }
+        data.truncate(len as usize);
+        Ok(Some(data))
+    }
+    fn parts(data: &[u8]) -> Result<(&[u8;64], &[u8])> {
+        if data.len() <= 64 || data.len() > MAX { return Err("binding_v2_size"); }
+        let (s,r) = data.split_at(64);
+        Ok((s.try_into().map_err(|_| "binding_v2_size")?, r))
+    }
+    fn historical(data: &[u8], anchor: &[u8;32], identity: &DeviceIdentity, id: &str) -> Result<BindingV2> {
+        let (sig, raw) = parts(data)?;
+        // Only to compare the signed prior generation, never to authorize access.
+        let value: serde_json::Value = serde_json::from_slice(raw).map_err(|_| "binding_v2_history")?;
+        let t = value.get("not_before").and_then(|x| x.as_u64()).ok_or("binding_v2_history")?;
+        let b = BindingV2::verify_record(raw, sig, anchor, t)?;
+        b.check_local(identity, id, t)?;
+        Ok(b)
+    }
+    fn transition(old: &BindingV2, new: &BindingV2) -> Result<bool> {
+        if old.subject() != new.subject() || old.hbbs_audience() != new.hbbs_audience()
+            || old.hbbr_audience() != new.hbbr_audience() || old.device_key() != new.device_key()
+            || old.grant_issuer() != new.grant_issuer() { return Err("binding_v2_roles_changed"); }
+        if new.generation() < old.generation() { return Err("binding_v2_rollback"); }
+        if new.generation() == old.generation() {
+            if new.digest() != old.digest() { return Err("binding_v2_conflict"); }
+            return Ok(false);
+        }
+        // Allow an authenticated later generation to recover an interrupted delivery.
+        // Central still checks its exact current generation and digest on every grant.
+        Ok(true)
+    }
+    fn update_at(path: &str, identity_path: &str, raw: &[u8], signature: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
+        let _guard = lock()?;
+        let t = now()?;
+        let new = BindingV2::verify_record(raw, signature, anchor, t)?;
+        let identity = load_at(identity_path, new.device_key())?;
+        new.check_local(&identity, id, t)?;
+        let key = open(path, true)?;
+        let mut data = signature.to_vec(); data.extend_from_slice(raw);
+        match read(&key)? {
+            Some(old) => {
+                let prior = historical(&old, anchor, &identity, id)?;
+                if !transition(&prior, &new)? {
+                    // Re-flush an idempotent retry, including after a failed flush.
+                    if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
+                    return Ok(());
+                }
+            }
+            None => {
+                if new.generation() != 1 { return Err("binding_v2_initial_generation"); }
+            }
+        }
+        new.check_time(now()?)?;
+        // One REG_BINARY value; no separate generation marker that could tear.
+        if unsafe { RegSetValueExW(key.0, wide(VALUE_V2).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) } != 0 { return Err("binding_v2_write"); }
+        if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
+        if read(&key)?.as_deref() != Some(data.as_slice()) { return Err("binding_v2_readback"); }
+        Ok(())
+    }
+    fn load_at_v2(path: &str, identity_path: &str, anchor: &[u8;32], id: &str) -> Result<(BindingV2, DeviceIdentity)> {
+        let _guard = lock()?;
+        let key = open(path, false)?;
+        let data = read(&key)?.ok_or("binding_v2_missing")?;
+        let (sig, raw) = parts(&data)?;
+        let b = BindingV2::verify_record(raw, sig, anchor, now()?)?;
+        let identity = load_at(identity_path, b.device_key())?;
+        b.check_local(&identity, id, now()?)?;
+        Ok((b, identity))
+    }
+    pub(super) fn install(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
+        update_at(PATH, STORE, raw, sig, anchor, id)
+    }
+    pub(super) fn load(anchor: &[u8;32], id: &str) -> Result<(BindingV2, DeviceIdentity)> {
+        load_at_v2(PATH, STORE, anchor, id)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn signer() -> DeviceIdentity { DeviceIdentity::from_pkcs8(DeviceIdentity::generate().unwrap().as_ref()).unwrap() }
+        #[test]
+        #[ignore = "isolated disposable Windows VM, LocalSystem only"]
+        fn registry_v2_renewal() {
+            require_system().unwrap();
+            let uuid = uuid::Uuid::new_v4();
+            let ip = format!(r"SOFTWARE\DRGinfo-Identity-V2-Lab-{}", uuid);
+            let bp = format!(r"SOFTWARE\DRGinfo-Binding-V2-Lab-{}", uuid);
+            struct Cleanup(Vec<String>);
+            impl Drop for Cleanup { fn drop(&mut self) { for p in &self.0 { unsafe { RegDeleteKeyExW(HKLM, wide(p).as_ptr(), VIEW64, 0); } } } }
+            let _cleanup = Cleanup(vec![bp.clone(), ip.clone()]);
+            let device = provision_at(&ip).unwrap();
+            let anchor = signer(); let issuer = signer();
+            let a = anchor.public_key(); let t = now().unwrap();
+            let make = |g:u64, expiry:u64| {
+                let raw = serde_json::to_vec(&serde_json::json!({"version":2,"subject":uuid.to_string(),"rustdesk_id":"123456789", "hbbs_audience":"02020202-0202-0202-0202-020202020202","hbbr_audience":"03030303-0303-0303-0303-030303030303","device_key":hex::encode(device),"grant_issuer":hex::encode(issuer.public_key()),"generation":g,"issued_at":t,"not_before":t,"expires":expiry})).unwrap();
+                let mut msg=b"DRGinfo/MEL023/provisioning/v2\0".to_vec(); msg.extend_from_slice(&raw);
+                let sig=anchor.sign(&msg).unwrap(); (raw,sig)
+            };
+            let (r1,s1)=make(1,t+600); let (r2,s2)=make(2,t+600); let (conflict,cs)=make(2,t+601);
+            assert!(update_at(&bp,&ip,&r2,&s2,&a,"123456789").is_err());
+            update_at(&bp,&ip,&r1,&s1,&a,"123456789").unwrap();
+            update_at(&bp,&ip,&r1,&s1,&a,"123456789").unwrap();
+            std::thread::scope(|scope| {
+                let x=scope.spawn(|| update_at(&bp,&ip,&r2,&s2,&a,"123456789"));
+                let y=scope.spawn(|| update_at(&bp,&ip,&r2,&s2,&a,"123456789"));
+                x.join().unwrap().unwrap(); y.join().unwrap().unwrap();
+            });
+            assert!(update_at(&bp,&ip,&r1,&s1,&a,"123456789").is_err());
+            assert!(update_at(&bp,&ip,&conflict,&cs,&a,"123456789").is_err());
+            assert!(load_at_v2(&bp,&ip,&a,"987654321").is_err());
+            let (b,key)=load_at_v2(&bp,&ip,&a,"123456789").unwrap();
+            assert_eq!(b.generation(),2); assert_eq!(key.public_key(),device);
+            println!("OK: v2 install, renewal, concurrency, replay/conflict and local binding");
+        }
+    }
+}
+#[allow(dead_code)]
+pub(crate) fn install_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
+    binding_v2_store::install(raw,sig,anchor,id)
+}
+#[allow(dead_code)]
+pub(crate) fn load_binding_v2(anchor: &[u8;32], id: &str) -> Result<(crate::drg_authorization::provisioning_v2::BindingV2, DeviceIdentity)> {
+    binding_v2_store::load(anchor,id)
+}

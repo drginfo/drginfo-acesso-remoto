@@ -1,7 +1,7 @@
 //! D1 TCP loopback experimental. Nao entrega stream ao motor de desktop.
 //! O chamador confiavel fornece identidade remota e digest do comprovante validado.
 #![allow(dead_code)]
-use crate::drg_authorization::{identity::DeviceIdentity, provisioning::Binding, relay_join::RelayJoin};
+use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding, relay_join::RelayJoin};
 use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
     tokio::{net::TcpStream, time::timeout}, Stream};
 use std::time::Duration;
@@ -34,7 +34,7 @@ pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
     if !(32000..=32999).contains(&hbbr_port) || !(32000..=32999).contains(&central_port)
         || hbbr_port == central_port || target_id.is_empty() || target_id == binding.rustdesk_id()
         || receipt_digest == [0;32] { return Err("d1_invalid_parameters".into()); }
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     // Mesmo protobuf utilizado no laboratorio D1 homologado (FILE_TRANSFER=1).
     let mut msg = RendezvousMessage::new();
     msg.set_request_relay(RequestRelay {
@@ -48,24 +48,26 @@ pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
         .map_err(|_| "d1_connect_timeout".to_owned())?.map_err(|_| "d1_connect".to_owned())?;
     let addr = tcp.local_addr().map_err(|_| "d1_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
-    send(&mut stream, request.challenge_frame()).await?;
+    send(&mut stream, request.challenge_frame_v2()?).await?;
     let challenge = read(&mut stream, WAIT).await?;
-    if challenge.len() != 73 || &challenge[..9] != b"DRG23D1\0\x03"
+    if challenge.len() != 73 || &challenge[..9] != b"DRG24D1\0\x03"
         || challenge[9..41] == [0;32] || challenge[41..73] != receipt_digest {
         return Err("d1_invalid_challenge_or_receipt".into());
     }
-    let frame = request.authorize(central_port, &challenge, identity, binding.grant_issuer()).await?;
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    let frame = request.authorize_v2(central_port, &challenge, identity, binding).await?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(&mut stream, frame).await?;
     let state = read(&mut stream, WAIT).await?;
-    if state.as_slice() == b"DRG23D:waiting" {
-        if read(&mut stream, READY_WAIT).await?.as_slice() != b"DRG23D:ready" {
+    if state.as_slice() == b"DRG24D:waiting" {
+        if read(&mut stream, READY_WAIT).await?.as_slice() != b"DRG24D:ready" {
             return Err("d1_not_ready".into());
         }
-    } else if state.as_slice() != b"DRG23D:ready" {
+    } else if state.as_slice() != b"DRG24D:ready" {
         return Err("d1_not_ready".into());
     }
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     // Sem troca de socket, sem fallback, sem iniciar protocolo de desktop.
     Ok(LabAdmission { _stream: stream })
 }
+
+fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }

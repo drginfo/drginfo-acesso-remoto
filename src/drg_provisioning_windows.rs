@@ -11,3 +11,39 @@ pub(crate) fn load_bound(raw: &[u8], signature: &[u8;64], anchor: &[u8;32], curr
     binding.check_local(&identity, current_id)?;
     Ok((binding, identity))
 }
+
+/// Instala uma unica vez apos validar assinatura e identidade local.
+/// A ancora e o ID devem vir de fontes administrativas confiaveis.
+#[allow(dead_code)]
+pub(crate) fn install_binding(raw: &[u8], signature: &[u8;64], anchor: &[u8;32], current_id: &str)
+    -> Result<(), &'static str> {
+    let (binding, _identity) = load_bound(raw, signature, anchor, current_id)?;
+    if binding.grant_issuer() == anchor { return Err("binding_key_roles"); }
+    let mut data = signature.to_vec();
+    data.extend_from_slice(raw);
+    crate::drg_identity_windows::write_binding_once(&data)
+}
+
+/// Revalida o registro em cada leitura. Sem fallback ou criacao automatica.
+#[allow(dead_code)]
+pub(crate) fn load_installed_binding(anchor: &[u8;32], current_id: &str)
+    -> Result<(Binding, DeviceIdentity), &'static str> {
+    let data = crate::drg_identity_windows::read_binding()?;
+    let (signature, raw) = data.split_at(64);
+    let signature: &[u8;64] = signature.try_into().map_err(|_| "binding_size")?;
+    let (binding, identity) = load_bound(raw, signature, anchor, current_id)?;
+    if binding.grant_issuer() == anchor { return Err("binding_key_roles"); }
+    Ok((binding, identity))
+}
+
+
+// v2 entrypoints deliberately separate from the historical v1 lab.
+use crate::drg_authorization::provisioning_v2::BindingV2;
+#[allow(dead_code)]
+pub(crate) fn install_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<(), &'static str> {
+    crate::drg_identity_windows::install_binding_v2(raw,sig,anchor,id)
+}
+#[allow(dead_code)]
+pub(crate) fn load_installed_binding_v2(anchor: &[u8;32], id: &str) -> Result<(BindingV2,DeviceIdentity), &'static str> {
+    crate::drg_identity_windows::load_binding_v2(anchor,id)
+}

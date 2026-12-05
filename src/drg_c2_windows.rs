@@ -2,7 +2,7 @@
 //! O chamador futuro deve fornecer o par previamente vinculado pela Central.
 #![allow(dead_code)]
 use crate::drg_authorization::{identity::DeviceIdentity, negotiation::Negotiation,
-    provisioning::Binding, Operation};
+    provisioning_v2::BindingV2 as Binding, Operation};
 use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
     tokio::{net::TcpStream, time::timeout}, Stream};
 use std::time::Duration;
@@ -34,16 +34,16 @@ async fn exchange(binding: &Binding, identity: &DeviceIdentity, hbbs_port: u16,
     central_port: u16, request: Negotiation) -> Result<RendezvousMessage> {
     if !(32000..=32999).contains(&hbbs_port) || !(32000..=32999).contains(&central_port)
         || hbbs_port == central_port { return Err("c2_invalid_lab_ports".into()); }
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     let tcp = timeout(WAIT, TcpStream::connect(("127.0.0.1", hbbs_port))).await
         .map_err(|_| "c2_connect_timeout".to_owned())?.map_err(|_| "c2_connect".to_owned())?;
     let addr = tcp.local_addr().map_err(|_| "c2_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
-    send(&mut stream, request.challenge_frame()).await?;
-    let nonce: [u8;32] = decode_token(read(&mut stream).await?, "DRG23C2:")?
+    send(&mut stream, request.challenge_frame_v2()?).await?;
+    let nonce: [u8;32] = decode_token(read(&mut stream).await?, "DRG24C2:")?
         .try_into().map_err(|_| "c2_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize(central_port, nonce, identity, binding.grant_issuer()).await?;
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    let frame = request.authorize_v2(central_port, nonce, identity, binding).await?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(&mut stream, frame).await?;
     read(&mut stream).await
 }
@@ -80,7 +80,7 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity,
 pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     hbbs_port: u16, central_port: u16, expected_peer: Uuid,
     forwarded: RendezvousMessage, reply: RendezvousMessage) -> Result<()> {
-    let raw = decode_token(forwarded, "DRG23C2F:")?;
+    let raw = decode_token(forwarded, "DRG24C2F:")?;
     if raw.len() <= 48 || raw.len() > LIMIT || raw[..32] == [0;32]
         || expected_peer.is_nil() || &raw[32..48] != expected_peer.as_bytes() {
         return Err("c2_invalid_forward".into());
@@ -89,6 +89,9 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     let original = RendezvousMessage::parse_from_bytes(&raw[48..])
         .map_err(|_| "c2_invalid_forward_protobuf".to_owned())?;
     let operation = match (&original.union, &reply.union) {
+        (Some(rendezvous_message::Union::FetchLocalAddr(p)), Some(rendezvous_message::Union::LocalAddr(r)))
+            if p.socket_addr == r.socket_addr && r.id == binding.rustdesk_id()
+                && p.relay_server == r.relay_server => Operation::PunchHole,
         (Some(rendezvous_message::Union::PunchHole(p)), Some(rendezvous_message::Union::PunchHoleSent(r)))
             if p.socket_addr == r.socket_addr && r.id == binding.rustdesk_id()
                 && p.relay_server == r.relay_server => Operation::PunchHole,
@@ -107,7 +110,9 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
         operation, ticket, payload)?;
     let result = exchange(binding, identity, hbbs_port, central_port, req).await?;
     match result.union {
-        Some(rendezvous_message::Union::Hc(hc)) if hc.token == "DRG23C2:accepted" => Ok(()),
+        Some(rendezvous_message::Union::Hc(hc)) if hc.token == "DRG24C2:accepted" => Ok(()),
         _ => Err("c2_response_not_accepted".into()),
     }
 }
+
+fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }

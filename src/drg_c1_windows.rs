@@ -1,6 +1,6 @@
 //! C1 Windows experimental. Apenas UDP conectado a loopback; sem fallback.
 //! A configuracao deve vir de um chamador administrativo confiavel (ainda ausente).
-use crate::drg_authorization::{identity::DeviceIdentity, provisioning::Binding,
+use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding,
     registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
     rendezvous_proto::*, tokio::{net::UdpSocket, time::{sleep, timeout}}};
@@ -8,7 +8,7 @@ use std::{sync::OnceLock, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
 struct Settings {
-    raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
+    anchor: [u8; 32],
     hbbs_port: u16, central_port: u16,
 }
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
@@ -22,8 +22,10 @@ pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
         || !(32000..=32999).contains(&central_port) || hbbs_port == central_port {
         return Err("invalid_lab_settings".into());
     }
-    Binding::verify_record(&raw, &signature, &anchor).map_err(str::to_owned)?;
-    SETTINGS.set(Settings { raw, signature, anchor, hbbs_port, central_port })
+    let supplied=Binding::verify_record(&raw, &signature, &anchor, wall()?).map_err(str::to_owned)?;
+    let (installed,_)=crate::drg_provisioning_windows::load_installed_binding_v2(&anchor,&Config::get_id()).map_err(str::to_owned)?;
+    if supplied.digest()!=installed.digest() { return Err("binding_not_installed".into()); }
+    SETTINGS.set(Settings { anchor, hbbs_port, central_port })
         .map_err(|_| "lab_settings_already_set".into())
 }
 
@@ -42,7 +44,7 @@ async fn send(socket: &UdpSocket, frame: &[u8]) -> Result<()> {
 }
 async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     identity: &DeviceIdentity, operation: Operation) -> Result<RendezvousMessage> {
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     let mut msg = RendezvousMessage::new();
     match operation {
         Operation::RegisterPk => msg.set_register_pk(RegisterPk {
@@ -57,24 +59,24 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     }
     let payload = msg.write_to_bytes().map_err(|_| "c1_encode".to_owned())?;
     let request = Registration::new(binding.hbbs_audience(), binding.subject(), operation, payload)?;
-    send(socket, &request.challenge_frame()).await?;
+    send(socket, &request.challenge_frame_v2()?).await?;
     let response = receive(socket).await?;
     let token = match response.union {
         Some(rendezvous_message::Union::Hc(hc)) => hc.token,
         _ => return Err("c1_expected_challenge".into()),
     };
-    let encoded = token.strip_prefix("DRG23C1:").ok_or("c1_invalid_prefix")?;
+    let encoded = token.strip_prefix("DRG24C1:").ok_or("c1_invalid_prefix")?;
     if encoded.len() != 44 { return Err("c1_invalid_nonce_length".into()); }
     let nonce: [u8; 32] = crate::decode64(encoded).map_err(|_| "c1_invalid_nonce".to_owned())?
         .try_into().map_err(|_| "c1_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize(settings.central_port, nonce, identity, binding.grant_issuer()).await?;
-    binding.check_local(identity, &Config::get_id()).map_err(str::to_owned)?;
+    let frame = request.authorize_v2(settings.central_port, nonce, identity, binding).await?;
+    binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(socket, &frame).await?;
     receive(socket).await
 }
 async fn run_once(settings: &Settings) -> Result<()> {
-    let (binding, identity) = crate::drg_provisioning_windows::load_bound(
-        &settings.raw, &settings.signature, &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+    let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+        &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
     let socket = UdpSocket::bind(("127.0.0.1", 0)).await.map_err(|_| "c1_bind".to_owned())?;
     socket.connect(("127.0.0.1", settings.hbbs_port)).await.map_err(|_| "c1_connect".to_owned())?;
     let response = register(&socket, settings, &binding, &identity, Operation::RegisterPk).await?;
@@ -84,6 +86,7 @@ async fn run_once(settings: &Settings) -> Result<()> {
         _ => return Err("c1_register_pk_denied".into()),
     }
     loop {
+        let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(&settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
         let response = register(&socket, settings, &binding, &identity, Operation::RegisterPeer).await?;
         match response.union {
             Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
@@ -105,3 +108,5 @@ pub(crate) async fn run() {
     // Sem retry automatico de grants, sem retorno ao mediador legado.
     std::future::pending::<()>().await;
 }
+
+fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
