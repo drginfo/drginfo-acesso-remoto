@@ -123,11 +123,13 @@ pub(crate) fn bootstrap_lab() -> Result<()> {
     configure_lab(raw, sig, anchor, host, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
 }
 
-/// Valida o host do HBBS de laboratorio: so loopback ou faixa privada RFC1918.
-/// Nao aceita IP publico, nem multicast, nem broadcast.
+/// Valida o host do HBBS de laboratorio: somente loopback ou a rede libvirt padrao 192.168.122.0/24.
+/// Qualquer outro endereco (publico, outra faixa privada, multicast, broadcast) e recusado.
+/// Excecao de homologacao MEL023 (aprovada): nao representa autorizacao de acesso.
 pub(crate) fn check_lab_hbbs_host(raw: &str) -> Result<std::net::IpAddr> {
     let ip: std::net::Ipv4Addr = raw.parse().map_err(|_| "lab_hbbs_host_invalid".to_owned())?;
-    if !(ip.is_loopback() || ip.is_private()) { return Err("lab_hbbs_host_not_private".into()); }
+    let libvirt = ip.octets()[..3] == [192, 168, 122];
+    if !(ip.is_loopback() || libvirt) { return Err("lab_hbbs_host_outside_libvirt".into()); }
     Ok(std::net::IpAddr::V4(ip))
 }
 
@@ -190,7 +192,9 @@ mod lab_tests {
     fn lab_hbbs_host_policy() {
         assert!(check_lab_hbbs_host("127.0.0.1").is_ok());
         assert!(check_lab_hbbs_host("192.168.122.1").is_ok());
-        assert!(check_lab_hbbs_host("10.0.0.5").is_ok());
+        assert!(check_lab_hbbs_host("192.168.122.60").is_ok());
+        assert!(check_lab_hbbs_host("10.0.0.5").is_err());
+        assert!(check_lab_hbbs_host("192.168.1.1").is_err());
         assert!(check_lab_hbbs_host("8.8.8.8").is_err());
         assert!(check_lab_hbbs_host("255.255.255.255").is_err());
         assert!(check_lab_hbbs_host("224.0.0.1").is_err());
