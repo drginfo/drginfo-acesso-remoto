@@ -9,7 +9,7 @@ use std::{sync::OnceLock, time::Duration};
 type Result<T> = std::result::Result<T, String>;
 struct Settings {
     anchor: [u8; 32],
-    hbbs_port: u16, central_port: u16,
+    hbbs_host: std::net::IpAddr, hbbs_port: u16, central_port: u16,
 }
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
@@ -22,7 +22,7 @@ const LAB_CENTRAL_PORT: u16 = 32000;
 /// Nenhum chamador operacional nesta etapa. Nenhuma chave privada recebida.
 #[allow(dead_code)]
 pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
-    hbbs_port: u16, central_port: u16) -> Result<()> {
+    hbbs_host: std::net::IpAddr, hbbs_port: u16, central_port: u16) -> Result<()> {
     if raw.len() > 4096 || !(32000..=32999).contains(&hbbs_port)
         || !(32000..=32999).contains(&central_port) || hbbs_port == central_port {
         return Err("invalid_lab_settings".into());
@@ -30,7 +30,7 @@ pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
     let supplied=Binding::verify_record(&raw, &signature, &anchor, wall()?).map_err(str::to_owned)?;
     let (installed,_)=crate::drg_provisioning_windows::load_installed_binding_v2(&anchor,&Config::get_id()).map_err(str::to_owned)?;
     if supplied.digest()!=installed.digest() { return Err("binding_not_installed".into()); }
-    SETTINGS.set(Settings { anchor, hbbs_port, central_port })
+    SETTINGS.set(Settings { anchor, hbbs_host, hbbs_port, central_port })
         .map_err(|_| "lab_settings_already_set".into())
 }
 
@@ -82,8 +82,10 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
 async fn run_once(settings: &Settings) -> Result<()> {
     let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
-    let socket = UdpSocket::bind(("127.0.0.1", 0)).await.map_err(|_| "c1_bind".to_owned())?;
-    socket.connect(("127.0.0.1", settings.hbbs_port)).await.map_err(|_| "c1_connect".to_owned())?;
+    // Socket local no mesmo escopo do destino: loopback em producao, interface livre no laboratorio.
+    let local = if settings.hbbs_host.is_loopback() { "127.0.0.1" } else { "0.0.0.0" };
+    let socket = UdpSocket::bind((local, 0)).await.map_err(|_| "c1_bind".to_owned())?;
+    socket.connect((settings.hbbs_host, settings.hbbs_port)).await.map_err(|_| "c1_connect".to_owned())?;
     let response = register(&socket, settings, &binding, &identity, Operation::RegisterPk).await?;
     match response.union {
         Some(rendezvous_message::Union::RegisterPkResponse(r))
@@ -117,7 +119,22 @@ pub(crate) fn bootstrap_lab() -> Result<()> {
     let (raw, sig, anchor) = load_lab_inputs()?;
     let id = Config::get_id();
     crate::drg_provisioning_windows::install_binding_v2(&raw, &sig, &anchor, &id).map_err(str::to_owned)?;
-    configure_lab(raw, sig, anchor, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
+    let host = lab_hbbs_host()?;
+    configure_lab(raw, sig, anchor, host, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
+}
+
+/// Valida o host do HBBS de laboratorio: so loopback ou faixa privada RFC1918.
+/// Nao aceita IP publico, nem multicast, nem broadcast.
+pub(crate) fn check_lab_hbbs_host(raw: &str) -> Result<std::net::IpAddr> {
+    let ip: std::net::Ipv4Addr = raw.parse().map_err(|_| "lab_hbbs_host_invalid".to_owned())?;
+    if !(ip.is_loopback() || ip.is_private()) { return Err("lab_hbbs_host_not_private".into()); }
+    Ok(std::net::IpAddr::V4(ip))
+}
+
+/// Le DRG_C1_LAB_HBBS_HOST. Sem a variavel, usa loopback (comportamento original).
+fn lab_hbbs_host() -> Result<std::net::IpAddr> {
+    let raw = std::env::var("DRG_C1_LAB_HBBS_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    check_lab_hbbs_host(&raw)
 }
 
 /// Modo de laboratorio: cria a identidade do cliente e grava a chave publica em identity.pub.
@@ -169,6 +186,17 @@ mod lab_tests {
     /// Executado como LocalSystem na VM isolada. Instala o vinculo de laboratorio, configura o C1
     /// e mantem o registro ativo por 30 s. Sucesso = o loop nao retorna erro durante a janela.
     /// Exige DRG_C1_LAB_REGISTER=1 e DRG_C1_LAB_ID (ID do vinculo); o ID do perfil deve ser igual.
+    #[test]
+    fn lab_hbbs_host_policy() {
+        assert!(check_lab_hbbs_host("127.0.0.1").is_ok());
+        assert!(check_lab_hbbs_host("192.168.122.1").is_ok());
+        assert!(check_lab_hbbs_host("10.0.0.5").is_ok());
+        assert!(check_lab_hbbs_host("8.8.8.8").is_err());
+        assert!(check_lab_hbbs_host("255.255.255.255").is_err());
+        assert!(check_lab_hbbs_host("224.0.0.1").is_err());
+        assert!(check_lab_hbbs_host("host.exemplo").is_err());
+    }
+
     #[test]
     #[ignore = "requires isolated Windows VM, LocalSystem, DRG_C1_LAB_REGISTER=1 and DRG_C1_LAB_ID"]
     fn client_lab_register() {
