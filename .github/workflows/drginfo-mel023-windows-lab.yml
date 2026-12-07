@@ -43,6 +43,12 @@ jobs:
           cargo test --locked --target x86_64-pc-windows-msvc --lib --features drg-c1-lab drg_identity_windows::tests::dpapi_roundtrip_current_account -- --exact --nocapture 2>&1 | Tee-Object -FilePath mel023-windows.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Path mel023-windows.log -Pattern '1 passed; 0 failed' -Quiet)) { throw 'Expected DPAPI test did not pass' }
+      - name: Test lab C1 HBBS host policy (libvirt only)
+        shell: pwsh
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc --lib --features drg-c1-lab drg_c1_windows::lab_tests::lab_hbbs_host_policy -- --exact --nocapture 2>&1 | Tee-Object -FilePath mel023-windows.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Path mel023-windows.log -Pattern '1 passed; 0 failed' -Quiet)) { throw 'Lab host policy test did not pass' }
       - name: Export exact native test executable for isolated VM
         shell: pwsh
         run: |
