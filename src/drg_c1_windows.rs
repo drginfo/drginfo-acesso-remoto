@@ -120,7 +120,23 @@ pub(crate) fn bootstrap_lab() -> Result<()> {
     configure_lab(raw, sig, anchor, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
 }
 
+/// Modo de laboratorio: cria a identidade do cliente e grava a chave publica em identity.pub.
+/// Ativado so com DRG_C1_LAB_PROVISION=1. Exige LocalSystem (exigencia do armazenamento).
+/// Se a identidade ja existe, o modulo recusa e nada e sobrescrito.
+fn lab_provision_identity() -> Result<()> {
+    let public = crate::drg_identity_windows::provision()?;
+    let hex: String = public.iter().map(|b| format!("{:02x}", b)).collect();
+    std::fs::write(format!(r"{}\identity.pub", LAB_INPUT_DIR), hex.as_bytes())
+        .map_err(|_| "lab_identity_pub_write".to_owned())?;
+    log::info!("DRGinfo C1: identidade de laboratorio criada; chave publica em identity.pub");
+    Ok(())
+}
+
 pub(crate) async fn run() {
+    if std::env::var("DRG_C1_LAB_PROVISION").as_deref() == Ok("1") {
+        if let Err(code) = lab_provision_identity() { log::error!("DRGinfo C1: provisionamento de laboratorio: {}", code); }
+        return;
+    }
     if SETTINGS.get().is_none() {
         if let Err(code) = bootstrap_lab() { log::warn!("DRGinfo C1: bootstrap de laboratorio: {}", code); }
     }
