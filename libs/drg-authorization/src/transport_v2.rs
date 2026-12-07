@@ -31,8 +31,18 @@ fn authenticate(raw: Vec<u8>, signature: [u8;64], context: &[u8;113],
 /// This validates the grant, not a live admission or the persistent provisioned record.
 pub async fn request_grant_v2(port:u16, context:&Context, identity:&DeviceIdentity,
     issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
+    // Producao: a Central e sempre local.
+    request_grant_v2_at(std::net::Ipv4Addr::LOCALHOST.into(), port, context, identity, issuer, binding).await
+}
+
+/// Igual a request_grant_v2, com host de destino explicito. Uso restrito ao laboratorio:
+/// aceita so loopback ou a rede libvirt 192.168.122.0/24.
+pub async fn request_grant_v2_at(host:std::net::IpAddr, port:u16, context:&Context, identity:&DeviceIdentity,
+    issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
     context.validate()?;
     if !(32000..=32999).contains(&port) { return Err("invalid_lab_port".into()); }
+    let lab_host_ok = host.is_loopback() || matches!(host, std::net::IpAddr::V4(v4) if v4.octets()[..3]==[192,168,122]);
+    if !lab_host_ok { return Err("invalid_lab_host".into()); }
     let encoded: [u8;113] = context.encode().try_into().map_err(|_| "invalid_context")?;
     let proof = identity.sign(&wire::request_bytes(&encoded,binding)?)?;
     let request = Request { audience:context.audience.to_string(),subject:context.subject.to_string(),
@@ -41,7 +51,7 @@ pub async fn request_grant_v2(port:u16, context:&Context, identity:&DeviceIdenti
         generation:binding.generation(),digest:hex::encode(binding.digest()),request_signature:hex::encode(proof) };
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(5)).build().map_err(|_| "http_client_error")?;
-    let mut response = client.post(format!("http://127.0.0.1:{port}/api/v2/access/grants"))
+    let mut response = client.post(grant_url_v2(host, port))
         .json(&request).send().await.map_err(|_| "central_unavailable")?;
     if response.status().as_u16()!=200 { return Err("authorization_denied".into()); }
     let mut body=Vec::new();
@@ -75,5 +85,22 @@ mod tests {
         assert!(authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),binding,20,(10,29)).is_err());
         let mut bad=raw; *bad.last_mut().unwrap()^=1;
         assert!(authenticate(bad,sig,&c,&device,&issuer.public_key(),binding,20,(10,30)).is_err());
+    }
+}
+
+/// URL do endpoint de grant v2 para um host e uma porta.
+pub(crate) fn grant_url_v2(host:std::net::IpAddr, port:u16) -> String {
+    format!("http://{host}:{port}/api/v2/access/grants")
+}
+
+#[cfg(test)]
+mod grant_url_tests {
+    use super::grant_url_v2;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn url_uses_given_host_and_port() {
+        assert_eq!(grant_url_v2(IpAddr::V4(Ipv4Addr::LOCALHOST), 32000), "http://127.0.0.1:32000/api/v2/access/grants");
+        assert_eq!(grant_url_v2(IpAddr::V4(Ipv4Addr::new(192,168,122,1)), 32000), "http://192.168.122.1:32000/api/v2/access/grants");
     }
 }

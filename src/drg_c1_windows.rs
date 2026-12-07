@@ -74,7 +74,7 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     if encoded.len() != 44 { return Err("c1_invalid_nonce_length".into()); }
     let nonce: [u8; 32] = crate::decode64(encoded).map_err(|_| "c1_invalid_nonce".to_owned())?
         .try_into().map_err(|_| "c1_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize_v2(settings.central_port, nonce, identity, binding).await?;
+    let frame = request.authorize_v2_at(settings.hbbs_host, settings.central_port, nonce, identity, binding).await?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(socket, &frame).await?;
     receive(socket).await
