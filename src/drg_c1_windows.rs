@@ -1,5 +1,5 @@
 //! C1 Windows experimental. Apenas UDP conectado a loopback; sem fallback.
-//! A configuracao deve vir de um chamador administrativo confiavel (ainda ausente).
+//! Configuracao vinda de um chamador de laboratorio (bootstrap_lab), so com a feature drg-c1-lab.
 use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding,
     registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
@@ -12,6 +12,11 @@ struct Settings {
     hbbs_port: u16, central_port: u16,
 }
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
+
+/// Pasta de entrada do laboratorio: binding.bin (registro assinado), binding.sig (assinatura) e anchor.pub (ancora).
+const LAB_INPUT_DIR: &str = r"C:\ProgramData\DRGinfo\MEL023\lab";
+const LAB_HBBS_PORT: u16 = 32116;
+const LAB_CENTRAL_PORT: u16 = 32000;
 
 /// Somente futuro bootstrap confiavel do servico; nao expor ao IPC comum.
 /// Nenhum chamador operacional nesta etapa. Nenhuma chave privada recebida.
@@ -98,7 +103,27 @@ async fn run_once(settings: &Settings) -> Result<()> {
 
 /// Substitui o start_all legado somente na feature Windows de laboratorio.
 /// Nao abre listener direto, LAN, P2P ou relay. Falha encerra o registro.
+fn load_lab_inputs() -> Result<(Vec<u8>, [u8; 64], [u8; 32])> {
+    let read = |name: &str| std::fs::read(format!(r"{}\{}", LAB_INPUT_DIR, name))
+        .map_err(|_| format!("lab_{}_missing", name));
+    let raw = read("binding.bin")?;
+    let sig: [u8; 64] = read("binding.sig")?.try_into().map_err(|_| "lab_sig_length".to_owned())?;
+    let anchor: [u8; 32] = read("anchor.pub")?.try_into().map_err(|_| "lab_anchor_length".to_owned())?;
+    Ok((raw, sig, anchor))
+}
+
+/// Bootstrap de laboratorio: instala o vinculo assinado e so depois configura o C1.
+pub(crate) fn bootstrap_lab() -> Result<()> {
+    let (raw, sig, anchor) = load_lab_inputs()?;
+    let id = Config::get_id();
+    crate::drg_provisioning_windows::install_binding_v2(&raw, &sig, &anchor, &id).map_err(str::to_owned)?;
+    configure_lab(raw, sig, anchor, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
+}
+
 pub(crate) async fn run() {
+    if SETTINGS.get().is_none() {
+        if let Err(code) = bootstrap_lab() { log::warn!("DRGinfo C1: bootstrap de laboratorio: {}", code); }
+    }
     match SETTINGS.get() {
         Some(settings) => {
             if let Err(code) = run_once(settings).await { log::warn!("DRGinfo C1: {}", code); }
