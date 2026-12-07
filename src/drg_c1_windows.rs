@@ -165,4 +165,26 @@ mod lab_tests {
         assert_eq!(std::env::var("DRG_C1_LAB_PROVISION").as_deref(), Ok("1"), "explicit lab flag required");
         lab_provision_identity().expect("lab identity provisioning failed");
     }
+
+    /// Executado como LocalSystem na VM isolada. Instala o vinculo de laboratorio, configura o C1
+    /// e mantem o registro ativo por 30 s. Sucesso = o loop nao retorna erro durante a janela.
+    /// Exige DRG_C1_LAB_REGISTER=1 e DRG_C1_LAB_ID (ID do vinculo); o ID do perfil deve ser igual.
+    #[test]
+    #[ignore = "requires isolated Windows VM, LocalSystem, DRG_C1_LAB_REGISTER=1 and DRG_C1_LAB_ID"]
+    fn client_lab_register() {
+        assert_eq!(std::env::var("DRG_C1_LAB_REGISTER").as_deref(), Ok("1"), "explicit lab flag required");
+        let expected = std::env::var("DRG_C1_LAB_ID").expect("DRG_C1_LAB_ID required");
+        assert_eq!(Config::get_id(), expected, "ID do perfil SYSTEM diverge do ID do vinculo");
+        bootstrap_lab().expect("lab bootstrap failed");
+        let runtime = hbb_common::tokio::runtime::Runtime::new().expect("runtime");
+        let settings = SETTINGS.get().expect("lab settings not configured");
+        let outcome = runtime.block_on(async {
+            hbb_common::tokio::time::timeout(Duration::from_secs(30), run_once(settings)).await
+        });
+        match outcome {
+            Err(_elapsed) => println!("OK: registro C1 ativo por 30 s sem erro"),
+            Ok(Err(code)) => panic!("registro C1 falhou: {}", code),
+            Ok(Ok(())) => panic!("registro C1 encerrou sem erro inesperadamente"),
+        }
+    }
 }
