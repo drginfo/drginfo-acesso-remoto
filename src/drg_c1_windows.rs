@@ -126,6 +126,7 @@ pub(crate) fn bootstrap_lab() -> Result<()> {
 fn lab_provision_identity() -> Result<()> {
     let public = crate::drg_identity_windows::provision()?;
     let hex: String = public.iter().map(|b| format!("{:02x}", b)).collect();
+    std::fs::create_dir_all(LAB_INPUT_DIR).map_err(|_| "lab_input_dir_create".to_owned())?;
     std::fs::write(format!(r"{}\identity.pub", LAB_INPUT_DIR), hex.as_bytes())
         .map_err(|_| "lab_identity_pub_write".to_owned())?;
     log::info!("DRGinfo C1: identidade de laboratorio criada; chave publica em identity.pub");
@@ -151,3 +152,17 @@ pub(crate) async fn run() {
 }
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
+
+#[cfg(test)]
+mod lab_tests {
+    use super::*;
+
+    /// Executado pelo exe de testes exportado pelo CI, como LocalSystem, na VM isolada.
+    /// Exige DRG_C1_LAB_PROVISION=1 para nao criar identidade por acidente.
+    #[test]
+    #[ignore = "requires isolated Windows VM, LocalSystem and DRG_C1_LAB_PROVISION=1"]
+    fn client_store_provision() {
+        assert_eq!(std::env::var("DRG_C1_LAB_PROVISION").as_deref(), Ok("1"), "explicit lab flag required");
+        lab_provision_identity().expect("lab identity provisioning failed");
+    }
+}
