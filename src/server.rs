@@ -90,6 +90,8 @@ type ConnMap = HashMap<i32, ConnInner>;
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
+    /// ID do controlador autorizado pela sessao MEL023 (comprovante HBBS). None no fluxo normal.
+    pub expected_peer_id: Option<String>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

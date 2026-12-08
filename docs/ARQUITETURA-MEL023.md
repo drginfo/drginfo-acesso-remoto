@@ -43,7 +43,7 @@ Estado por etapa:
 | H (punch direto autenticado) | [pend] |
 | I (comprovante campo 1000) | Servidor: [local] `42aad7d` (iniciador) e `3d92f13` (receptor). Cliente: [local] `a1bd813fc` (verificação) e `113d2959d` (receptor verifica antes de aceitar) |
 | J (admissão D1) | Solicitante: `initiator_stream` entregue ao motor pelo `lab_relay_start` (`9edb5f820`). Receptor: admissão em tarefa própria (`spawn_admission`, `f2f37a886`), com `conn_type` e endereço do iniciador do comprovante; entrega por `create_admitted_connection`. [local] Sem CI |
-| K (handshake bilateral) | Solicitante: identidade do par verificada com `rs_pk` antes do handshake, ID igual ao alvo autorizado, e chave negociada igual à identidade verificada; sem fallback (`9edb5f820`). Receptor: handshake seguro obrigatório em `create_tcp_connection` (`secure = true`). [local] Sem CI. **Risco residual:** o handshake não identifica o controlador; o vínculo do iniciador vem do D1 (grant e desafio assinado) |
+| K (handshake bilateral) | Solicitante: identidade do par verificada com `rs_pk` antes do handshake; ID igual ao alvo autorizado; chave negociada igual à identidade verificada; sem fallback. Receptor: handshake seguro obrigatório; login recusado se `my_id` diferir do ID autorizado no comprovante (`expected_peer_id`, `ConnectionMeta`). [local] Sem CI. **Pendente:** prova de posse da chave de identidade do controlador (seção 9, item 2) |
 | L (entrega ao motor) | Solicitante e receptor integrados ao motor na build `drg-c1-lab`, somente pelo relay C2+D1. Direto, WebRTC e relay legado seguem com `bail!` (`9edb5f820`, `f2f37a886`). [local] Sem CI |
 | M (sessão remota) | [pend] |
 
@@ -64,14 +64,14 @@ Estado por etapa:
 
 ### 3.3 Comprovante D1 (campo 1000)
 
-- Formato existente, 146 bytes: magic `DRG23DR\0` (8), audiência do HBBR (16), sessão (16), UUIDs de cada extremidade (16+16), porta do HBBR (2, big-endian), expiração (8, big-endian), assinatura Ed25519 (64) sobre os 82 bytes anteriores.
+- Formato v2, 197 bytes: magic `DRG24DR\0` (8), audiência do HBBR (16), sessão (16), UUIDs de cada extremidade (16+16), porta do HBBR (2, big-endian), expiração (8, big-endian), família do endereço do iniciador (1: 4 ou 6), endereço do iniciador em IPv6, com IPv4 mapeado (16), porta do iniciador (2), SHA-256 do ID RustDesk do iniciador (32), assinatura Ed25519 (64) sobre os 133 bytes anteriores.
+- A versão v1 (`DRG23DR`, 146 bytes) foi substituída. Não há cliente implantado com ela, e o magic novo impede que um cliente antigo aceite o formato novo por engano.
 - Assinado com `rs_sk` do HBBS, a mesma chave cujo par `rs_pk` o cliente já fixa. Nenhuma âncora nova.
 - Transporte: campo desconhecido **1000** da `RelayResponse`. Não altera o `.proto` do upstream. Clientes sem suporte ignoram o campo (proto3).
-- Entrega: iniciador (na `RelayResponse` de resposta) e receptor (`RelayResponse` enviada ao `responder_addr`). Ambas no servidor. [local] `42aad7d`, `3d92f13`.
-- Verificação no cliente: `verify_receipt` (`libs/drg-authorization/src/relay_receipt.rs`) confere magic, tamanho, audiência, sessão, UUIDs na ordem, porta, validade (≤ 20 s) e assinatura com `rs_pk`. Devolve o SHA-256 dos 146 bytes, que é o `receipt_digest` do D1. [local] `a1bd813fc`.
+- Entrega: iniciador (na `RelayResponse` de resposta) e receptor (`RelayResponse` enviada ao `responder_addr`). Servidor: `42aad7d`, `3d92f13`; formato v2 `c0c662e` e a seguir.
+- Verificação no cliente: `verify_receipt` (`libs/drg-authorization/src/relay_receipt.rs`) confere magic, tamanho, audiência, sessão, UUIDs na ordem, porta, validade (≤ 20 s) e assinatura com `rs_pk`. Só então decodifica endereço e digest do ID e devolve `Verified { digest, initiator_addr, initiator_id_digest }`. O `digest` é o `receipt_digest` do D1.
 - Separação de domínios: o `id_pk` assinado pelo HBBS começa com `0x0a` (tag protobuf); o comprovante começa com `0x44`, que não inicia mensagem protobuf válida.
-- Receptor: `serve_until` aceita a `RelayResponse` com comprovante somente se a sessão coincidir com o `RequestRelay` encaminhado e o comprovante verificar com `rs_pk`. Digest disponível por `verified_digest` (commit `113d2959d`). [local]
-- **Pendente:** ligar o digest ao D1 do receptor e do solicitante ao fluxo de relay.
+- Receptor (`accept_receipt`): exige sessão igual ao `RequestRelay` encaminhado; o ID do aviso precisa ter o digest assinado no comprovante; o endereço do aviso precisa coincidir com o endereço assinado. Se qualquer verificação falhar, a admissão não ocorre. O comprovante é de uso único.
 
 ### 3.4 D1 — admissão no relay
 
@@ -81,11 +81,13 @@ Estado por etapa:
 - Receptor: `serve_until` recebe a `RelayResponse` com comprovante, valida-o com `accept_receipt` e consome a sessão (uso único). A admissão D1 roda em `spawn_admission` (tarefa própria) e o stream vai a `create_admitted_connection` (`src/server.rs`). [local] `f2f37a886`.
 - `conn_type` do comprovante vem do `RequestRelay` autorizado pelo C2 (`expect_receipt`). Só `DEFAULT_CONN` e `FILE_TRANSFER` são aceitos; qualquer outro é recusado.
 
-### 3.5 Endereço do participante (socket_addr)
+### 3.5 Endereço e identidade do iniciador no receptor
 
-- Fonte: o HBBS, a partir da origem autenticada do `RelayResponse` do iniciador (`auth.origin.addr`). O servidor envia `socket_addr = AddrMangle(origem)` no aviso ao receptor. Mesmo significado de `socket_addr` no `PunchHoleSent`. [local] servidor `c0c662e`.
-- Uso: `create_tcp_connection` (whitelist e limite de conexões não autorizadas) recebe esse endereço. Não há valor padrão nem endereço do relay como substituto. Se o campo estiver vazio, porta 0 ou não especificado, o receptor recusa a admissão.
-- Nenhum campo novo de protocolo. O endereço não é coberto pelo comprovante D1 (o comprovante fixa sessão, UUIDs, porta e validade). O aviso chega pelo canal de registro do HBBS, o mesmo que já entrega o `DRG24C2F`. **Risco residual a verificar na homologação:** um agente de rede capaz de falsificar datagramas ao receptor poderia alterar o endereço. Esse risco é aceito até a homologação, mas não é aceito para produção sem verificação.
+- O endereço do iniciador e o digest do seu ID RustDesk entram **no corpo assinado do comprovante** (seção 3.3). Ambos vêm do HBBS: o endereço é a origem autenticada do `RelayResponse` do iniciador (`auth.origin.addr`), e o ID é o `auth.target_id` autorizado pelo C2. [local] servidor `c0c662e` e seguinte.
+- O cliente do receptor usa esses valores somente depois de verificar a assinatura com `rs_pk`. O campo `socket_addr` e o campo `id` do aviso são apenas conferidos contra o comprovante; divergência recusa a admissão.
+- Uso: `create_tcp_connection` (whitelist e limite de conexões não autorizadas) recebe o endereço autenticado. Não há valor padrão nem endereço do relay como substituto.
+- Nenhum campo de protocolo novo além do comprovante v2. Porta 0, endereço não especificado ou família inválida são recusados.
+- Confiança: a cadeia é a mesma do comprovante (`rs_pk`), sem autoridade nova.
 
 ## 4. Decisões de segurança (sequência)
 
@@ -142,8 +144,8 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 
 ## 9. Pendências abertas
 
-1. Compilação e CI das alterações `9edb5f820`, `f2f37a886` e `c0c662e`. Push somente após autorização; não compilado no sandbox.
-2. Risco residual do endereço do iniciador (seção 3.5) e do handshake do receptor (seção K): validar na VM.
-3. Build Windows x64 completo e instalador NSIS rev3 (bloco E). **Não preparado nesta rodada:** o repositório não tem script NSIS nem layout de instalação definido. Depende do modelo de serviço e dos caminhos de instalação, que devem ser definidos antes do script.
+1. CI das alterações posteriores a `23e1df23c` (comprovante v2, verificação de endereço e ID, login pelo ID autorizado e lista de testes). Aguarda push autorizado; não compilado no sandbox.
+2. **Prova de posse da chave do controlador: não implementada.** Hoje o vínculo é: ID autorizado no comprovante assinado pelo HBBS, login com `my_id` igual a esse ID, e grant por conexão emitido pela Central para o UUID do iniciador. Falta confirmar que a admissão D1 exige prova criptográfica feita com a chave do dispositivo (desafio assinado). Se não exigir, implementar antes de homologar. Não considerar concluído sem essa verificação.
+3. Build Windows x64 completo e instalador NSIS rev3 (bloco E). **Não preparado:** o repositório não tem script NSIS nem layout de instalação definido.
 4. Homologação na VM win11-teste-01 (bloco F).
-5. Bloqueio explícito de WebRTC e demais transportes: mantido por `lab_relay_start` (fail-closed) e pelo `bail!` dos demais caminhos.
+5. Bloqueio de WebRTC e demais transportes: mantido por `lab_relay_start` (fail-closed) e pelo `bail!` dos demais caminhos. A conexão direta autorizada continua no escopo final da MEL023.

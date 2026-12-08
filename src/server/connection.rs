@@ -419,6 +419,8 @@ pub struct Connection {
     server_audit_conn: String,
     server_audit_file: String,
     controlled_context: Option<ControlledContext>,
+    /// ID do controlador autorizado para esta sessao (MEL023). Login com outro my_id e recusado.
+    expected_peer_id: Option<String>,
     lr: LoginRequest,
     // Authentication retries may update credentials, but not the requested session scope.
     // A digest, so no peer-controlled strings are retained.
@@ -541,6 +543,7 @@ impl Connection {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
+            expected_peer_id,
         } = meta;
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
@@ -629,6 +632,7 @@ impl Connection {
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
             controlled_context,
+            expected_peer_id,
             lr: Default::default(),
             login_scope: None,
             peer_argb: 0u32,
@@ -2966,6 +2970,15 @@ impl Connection {
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
             if !self.check_login_scope(&lr).await {
                 return false;
+            }
+            // MEL023: o controlador precisa ser o ID autorizado pelo comprovante. my_id e informado
+            // pelo proprio cliente, por isso so vale com o ID vindo do HBBS verificado.
+            if let Some(expected) = &self.expected_peer_id {
+                if lr.my_id != *expected {
+                    log::warn!("DRGinfo MEL023: login com ID diferente do autorizado: conn_id={}", self.inner.id());
+                    self.send_login_error("Connection not allowed").await;
+                    return false;
+                }
             }
             self.awaiting_2fa = false;
             self.trusted_device = None;

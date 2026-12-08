@@ -120,7 +120,8 @@ fn initiator_digest(binding: &Binding, r: &RelayResponse, session: Uuid, target:
         first: binding.subject(), second: target, // iniciador, depois receptor
         port: relay.port(), now: wall()?,
     };
-    crate::drg_d1_windows::digest_from_relay_response(r, &rs_pk, &exp).map_err(|e| e.to_string())
+    crate::drg_d1_windows::digest_from_relay_response(r, &rs_pk, &exp)
+        .map(|v| v.digest).map_err(|e| e.to_string())
 }
 
 /// Admissao D1 bilateral do solicitante, com o digest verificado por initiate. O stream admitido

@@ -85,21 +85,26 @@ fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<VerifiedRec
         second: binding.subject(),                        // este receptor, segundo UUID
         port: relay.port(), now: wall()?,
     };
-    let digest = crate::drg_d1_windows::digest_from_relay_response(rr, &rs_pk, &exp)
+    // Campos autenticados pelo HBBS no comprovante (rs_pk): endereco e digest do ID do iniciador.
+    let auth = crate::drg_d1_windows::digest_from_relay_response(rr, &rs_pk, &exp)
         .map_err(|e| e.to_string())?;
     let initiator_id = rr.id().to_owned(); // ID do solicitante, enviado pelo HBBS (2f2a57e)
     if initiator_id.is_empty() { return Err("receipt_initiator_id".into()); }
-    // Endereço do iniciador: obrigatorio e valido. Nenhum valor padrao ou do relay e aceito.
+    // Vinculo do controlador: o ID do aviso precisa ser o ID que o HBBS assinou no comprovante.
+    if crate::drg_authorization::relay_receipt::initiator_id_digest(&initiator_id) != auth.initiator_id_digest {
+        return Err("receipt_initiator_id_mismatch".into());
+    }
+    // Endereco: o autenticado no comprovante. O campo do aviso precisa coincidir; nao e fonte.
     if rr.socket_addr.is_empty() { return Err("receipt_peer_addr_missing".into()); }
-    let peer_addr = hbb_common::AddrMangle::decode(&rr.socket_addr);
-    if peer_addr.port() == 0 || peer_addr.ip().is_unspecified() {
-        return Err("receipt_peer_addr_invalid".into());
+    let notice_addr = hbb_common::AddrMangle::decode(&rr.socket_addr);
+    if hbb_common::try_into_v4(notice_addr) != hbb_common::try_into_v4(auth.initiator_addr) {
+        return Err("receipt_peer_addr_mismatch".into());
     }
     // Comprovante de uso unico: consumido aqui, uma notificacao repetida nao gera nova admissao.
     *PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())? = None;
     let verified = VerifiedReceipt {
-        session: pending.session, digest, initiator: pending.initiator, initiator_id,
-        hbbr_port: relay.port(), conn_type: pending.conn_type, peer_addr,
+        session: pending.session, digest: auth.digest, initiator: pending.initiator, initiator_id,
+        hbbr_port: relay.port(), conn_type: pending.conn_type, peer_addr: auth.initiator_addr,
     };
     *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = Some(verified.clone());
     Ok(verified)
@@ -199,7 +204,11 @@ fn spawn_admission(server: crate::server::ServerPtr, anchor: [u8; 32], central_p
             let admission = admit_responder(&binding, &identity, central_port, &verified,
                 verified.conn_type).await?;
             // Sem controle de permissao previo: o acesso segue o login do motor, como no relay normal.
-            let meta = crate::server::ConnectionMeta { control_permissions: None, controlled_context: None };
+            let meta = crate::server::ConnectionMeta {
+                control_permissions: None,
+                controlled_context: None,
+                expected_peer_id: Some(verified.initiator_id.clone()),
+            };
             crate::server::create_admitted_connection(server, admission.into_stream(),
                 verified.peer_addr, meta).await.map_err(|e| e.to_string())
         }.await;

@@ -48,6 +48,7 @@ fn connection_meta(
     ConnectionMeta {
         control_permissions,
         controlled_context,
+        expected_peer_id: None,
     }
 }
 

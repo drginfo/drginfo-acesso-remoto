@@ -1,13 +1,16 @@
-//! Verificacao do comprovante HBBS de 146 bytes (magic DRG23DR) recebido pelo cliente.
+//! Verificacao do comprovante HBBS de 197 bytes (magic DRG24DR) recebido pelo cliente.
 //! Formato identico ao emitido por drginfo-rustdesk-server/src/drg_relay_auth.rs.
 //! A chave verificadora e rs_pk, ja fixada no cliente: nenhuma autoridade nova.
 use crate::identity::verify;
 use sha2::{Digest, Sha256};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use uuid::Uuid;
 
-pub const RECEIPT_MAGIC: &[u8; 8] = b"DRG23DR\0";
-pub const RECEIPT_LEN: usize = 146;
-const BODY_LEN: usize = 82; // magic, audience, sessao, dois UUIDs, porta, expiracao
+pub const RECEIPT_MAGIC: &[u8; 8] = b"DRG24DR\0";
+pub const RECEIPT_LEN: usize = 197;
+// Corpo assinado: magic, audience, sessao, dois UUIDs, porta, expiracao (82), familia (1),
+// endereco do iniciador em IPv6 (16), porta do iniciador (2), SHA-256 do ID do iniciador (32).
+const BODY_LEN: usize = 133;
 const MAX_VALIDITY_SECS: u64 = 20; // mesmo limite aplicado pelo HBBS
 
 /// Valores que o cliente conhece por conta propria e que o comprovante deve repetir.
@@ -20,9 +23,19 @@ pub struct ReceiptExpectation {
     pub now: u64,       // relogio local, em segundos Unix
 }
 
-/// Confere formato, vinculo, validade e assinatura. Devolve o SHA-256 dos 146 bytes,
-/// que e o receipt_digest usado no desafio D1. Qualquer falha retorna Err.
-pub fn verify_receipt(receipt: &[u8], rs_pk: &[u8; 32], exp: &ReceiptExpectation) -> Result<[u8; 32], String> {
+/// SHA-256 do ID RustDesk do iniciador, como o HBBS o assina no comprovante (mesmo calculo do servidor).
+pub fn initiator_id_digest(id: &str) -> [u8; 32] { Sha256::digest(id.as_bytes()).into() }
+
+/// Dados autenticados pela assinatura do HBBS. Somente apos verify_receipt.
+pub struct Verified {
+    pub digest: [u8; 32],              // SHA-256 dos 197 bytes: receipt_digest do D1
+    pub initiator_addr: SocketAddr,    // endereco do iniciador observado pelo HBBS
+    pub initiator_id_digest: [u8; 32], // SHA-256 do ID do iniciador autorizado pelo C2
+}
+
+/// Confere formato, vinculo, validade e assinatura, e decodifica o endereco e o ID do iniciador.
+/// Qualquer falha retorna Err. Nenhum campo e lido antes da assinatura ser verificada.
+pub fn verify_receipt(receipt: &[u8], rs_pk: &[u8; 32], exp: &ReceiptExpectation) -> Result<Verified, String> {
     if receipt.len() != RECEIPT_LEN || &receipt[..8] != RECEIPT_MAGIC {
         return Err("receipt_format".into());
     }
@@ -42,7 +55,20 @@ pub fn verify_receipt(receipt: &[u8], rs_pk: &[u8; 32], exp: &ReceiptExpectation
     if !verify(rs_pk, &receipt[..BODY_LEN], &sig) {
         return Err("receipt_signature".into());
     }
-    Ok(Sha256::digest(receipt).into())
+    let family = receipt[82];
+    let mapped = Ipv6Addr::from(<[u8; 16]>::try_from(&receipt[83..99]).map_err(|_| "receipt_format")?);
+    let ip = match (family, mapped.to_ipv4_mapped()) {
+        (4, Some(v4)) => IpAddr::V4(v4),
+        (6, None) => IpAddr::V6(mapped),
+        _ => return Err("receipt_addr".into()),
+    };
+    let port = u16::from_be_bytes([receipt[99], receipt[100]]);
+    if port == 0 || ip.is_unspecified() { return Err("receipt_addr".into()); }
+    Ok(Verified {
+        digest: Sha256::digest(receipt).into(),
+        initiator_addr: SocketAddr::new(ip, port),
+        initiator_id_digest: receipt[101..133].try_into().map_err(|_| "receipt_format")?,
+    })
 }
 
 #[cfg(test)]
@@ -60,6 +86,10 @@ mod tests {
 
     fn keypair(seed: u8) -> Ed25519KeyPair { Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap() }
 
+    const ORIGIN_PORT: u16 = 40123;
+    fn origin() -> SocketAddr { SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 10)), ORIGIN_PORT) }
+    fn id_digest() -> [u8; 32] { Sha256::digest(b"123456789").into() }
+
     // Monta um comprovante no mesmo layout que o HBBS publica.
     fn receipt(kp: &Ed25519KeyPair, port: u16, expiry: u64) -> Vec<u8> {
         let mut raw = RECEIPT_MAGIC.to_vec();
@@ -69,6 +99,10 @@ mod tests {
         raw.extend_from_slice(second().as_bytes());
         raw.extend_from_slice(&port.to_be_bytes());
         raw.extend_from_slice(&expiry.to_be_bytes());
+        raw.push(4);
+        raw.extend_from_slice(&std::net::Ipv4Addr::new(192, 0, 2, 10).to_ipv6_mapped().octets());
+        raw.extend_from_slice(&ORIGIN_PORT.to_be_bytes());
+        raw.extend_from_slice(&id_digest());
         let sig = kp.sign(&raw);
         raw.extend_from_slice(sig.as_ref());
         raw
@@ -84,8 +118,25 @@ mod tests {
     fn accepts_valid_receipt_and_returns_sha256_of_all_bytes() {
         let kp = keypair(9);
         let r = receipt(&kp, PORT, NOW + 10);
-        let digest = verify_receipt(&r, &pk(&kp), &exp()).unwrap();
+        let digest = verify_receipt(&r, &pk(&kp), &exp()).unwrap().digest;
         assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(&r)));
+    }
+
+    #[test]
+    fn returns_authenticated_origin_and_id_digest() {
+        let kp = keypair(9);
+        let r = receipt(&kp, PORT, NOW + 10);
+        let v = verify_receipt(&r, &pk(&kp), &exp()).unwrap();
+        assert_eq!(v.initiator_addr, origin());
+        assert_eq!(v.initiator_id_digest, id_digest());
+    }
+
+    #[test]
+    fn rejects_tampered_origin_address() {
+        let kp = keypair(9);
+        let mut r = receipt(&kp, PORT, NOW + 10);
+        r[85] ^= 1; // altera o endereco do iniciador: a assinatura deve falhar
+        assert_eq!(verify_receipt(&r, &pk(&kp), &exp()).unwrap_err(), "receipt_signature");
     }
 
     #[test]

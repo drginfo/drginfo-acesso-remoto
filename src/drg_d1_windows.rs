@@ -80,7 +80,8 @@ pub(crate) const RECEIPT_FIELD: u32 = 1000;
 /// Obtem o receipt_digest somente depois de verificar o comprovante com rs_pk.
 /// Nunca aceita um digest informado sem o comprovante correspondente.
 pub(crate) fn digest_from_relay_response(rr: &RelayResponse, rs_pk: &[u8; 32],
-    exp: &crate::drg_authorization::relay_receipt::ReceiptExpectation) -> Result<[u8; 32]> {
+    exp: &crate::drg_authorization::relay_receipt::ReceiptExpectation)
+    -> Result<crate::drg_authorization::relay_receipt::Verified> {
     let receipt = match rr.special_fields.unknown_fields().get(RECEIPT_FIELD) {
         Some(UnknownValueRef::LengthDelimited(bytes)) => bytes,
         _ => return Err("d1_receipt_missing".into()),
