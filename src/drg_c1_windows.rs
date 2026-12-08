@@ -17,8 +17,11 @@ static SETTINGS: OnceLock<Settings> = OnceLock::new();
 #[derive(Clone, Copy)]
 struct PendingRelay { session: [u8; 16], initiator: [u8; 16] }
 /// Comprovante verificado com rs_pk para a sessao. Um slot: nova sessao substitui a anterior.
-#[derive(Clone, Copy)]
-pub(crate) struct VerifiedReceipt { pub(crate) session: [u8; 16], pub(crate) digest: [u8; 32] }
+#[derive(Clone)]
+pub(crate) struct VerifiedReceipt {
+    pub(crate) session: [u8; 16], pub(crate) digest: [u8; 32],
+    pub(crate) initiator: [u8; 16], pub(crate) initiator_id: String, pub(crate) hbbr_port: u16,
+}
 static PENDING_RELAY: std::sync::Mutex<Option<PendingRelay>> = std::sync::Mutex::new(None);
 static VERIFIED_RECEIPT: std::sync::Mutex<Option<VerifiedReceipt>> = std::sync::Mutex::new(None);
 
@@ -58,9 +61,28 @@ fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<()> {
     };
     let digest = crate::drg_d1_windows::digest_from_relay_response(rr, &rs_pk, &exp)
         .map_err(|e| e.to_string())?;
-    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? =
-        Some(VerifiedReceipt { session: pending.session, digest });
+    let initiator_id = rr.id().to_owned(); // ID do solicitante, enviado pelo HBBS (2f2a57e)
+    if initiator_id.is_empty() { return Err("receipt_initiator_id".into()); }
+    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = Some(VerifiedReceipt {
+        session: pending.session, digest, initiator: pending.initiator, initiator_id,
+        hbbr_port: relay.port(),
+    });
     Ok(())
+}
+
+/// Comprovante verificado para a sessao, ou None. Usado pela admissao D1 do receptor.
+pub(crate) fn verified_receipt(session: &[u8; 16]) -> Option<VerifiedReceipt> {
+    let guard = VERIFIED_RECEIPT.lock().ok()?;
+    guard.as_ref().filter(|v| &v.session == session).cloned()
+}
+
+/// Admissao D1 do receptor com o comprovante verificado. Deve rodar em tarefa propria: a
+/// admissao aguarda `ready` no HBBR e nao pode travar o loop de registro (serve_until).
+pub(crate) async fn admit_responder(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+    verified: &VerifiedReceipt, conn_type: ConnType) -> Result<crate::drg_d1_windows::LabAdmission> {
+    crate::drg_d1_windows::join(binding, identity, verified.hbbr_port, central_port,
+        uuid::Uuid::from_bytes(verified.initiator), &verified.initiator_id,
+        uuid::Uuid::from_bytes(verified.session), verified.digest, conn_type).await
 }
 
 /// Pasta de entrada do laboratorio: binding.bin (registro assinado), binding.sig (assinatura) e anchor.pub (ancora).

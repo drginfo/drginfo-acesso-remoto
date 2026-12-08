@@ -24,23 +24,27 @@ async fn send(stream: &mut Stream, frame: Vec<u8>) -> Result<()> {
 /// Mantem o stream vivo apenas para um futuro teste de laboratorio.
 /// Nao possui metodo publico de extracao nem libera acesso remoto.
 pub(crate) struct LabAdmission { _stream: Stream }
+impl LabAdmission {
+    /// Entrega o stream admitido (ambas as pontas em ready). Usado so pelo caminho de sessao integrado.
+    pub(crate) fn into_stream(self) -> Stream { self._stream }
+}
 
 /// `receipt_digest` deve ser obtido de comprovante HBBS previamente autenticado,
 /// com audiencia, sessao, participantes, porta e validade conferidos.
 /// Nao usar o digest recebido do proprio HBBR como ancora independente.
 pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
     hbbr_port: u16, central_port: u16, target: Uuid, target_id: &str,
-    session: Uuid, receipt_digest: [u8;32]) -> Result<LabAdmission> {
+    session: Uuid, receipt_digest: [u8;32], conn_type: ConnType) -> Result<LabAdmission> {
     if !(32000..=32999).contains(&hbbr_port) || !(32000..=32999).contains(&central_port)
         || hbbr_port == central_port || target_id.is_empty() || target_id == binding.rustdesk_id()
         || receipt_digest == [0;32] { return Err("d1_invalid_parameters".into()); }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
-    // Mesmo protobuf utilizado no laboratorio D1 homologado (FILE_TRANSFER=1).
+    // Mesmo formato de RequestRelay do laboratorio D1 homologado. conn_type vem da sessao.
     let mut msg = RendezvousMessage::new();
     msg.set_request_relay(RequestRelay {
         id: target_id.to_owned(), uuid: session.to_string(),
         relay_server: format!("127.0.0.1:{hbbr_port}"), secure: true,
-        conn_type: ConnType::FILE_TRANSFER.into(), ..Default::default()
+        conn_type: conn_type.into(), ..Default::default()
     });
     let payload = msg.write_to_bytes().map_err(|_| "d1_encode".to_owned())?;
     let request = RelayJoin::new(binding.hbbr_audience(), binding.subject(), target, session, payload)?;

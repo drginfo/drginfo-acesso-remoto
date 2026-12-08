@@ -126,9 +126,15 @@ fn initiator_digest(binding: &Binding, r: &RelayResponse, session: Uuid, target:
 /// Admissao D1 bilateral do solicitante, com o digest verificado por initiate. O stream admitido
 /// ainda nao e entregue ao motor RustDesk: essa ponte pertence ao bloco C e continua bloqueada.
 pub(crate) async fn admit_initiator(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
-    target_id: &str, relay: &RelayAdmission) -> Result<crate::drg_d1_windows::LabAdmission> {
+    target_id: &str, relay: &RelayAdmission, conn_type: ConnType) -> Result<crate::drg_d1_windows::LabAdmission> {
     crate::drg_d1_windows::join(binding, identity, relay.hbbr_port, central_port, relay.target,
-        target_id, relay.session, relay.receipt_digest).await
+        target_id, relay.session, relay.receipt_digest, conn_type).await
+}
+
+/// Stream do solicitante admitido no D1, pronto para o fluxo de sessao (substitui create_relay).
+pub(crate) async fn initiator_stream(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+    target_id: &str, relay: &RelayAdmission, conn_type: ConnType) -> Result<Stream> {
+    Ok(admit_initiator(binding, identity, central_port, target_id, relay, conn_type).await?.into_stream())
 }
 
 /// Decodifica encaminhamento C2. Nao confundir ticket com autenticacao do HBBS.
