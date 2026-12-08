@@ -42,9 +42,9 @@ Estado por etapa:
 | G (seleção de transporte) | [pend] |
 | H (punch direto autenticado) | [pend] |
 | I (comprovante campo 1000) | Servidor: [local] `42aad7d` (iniciador) e `3d92f13` (receptor). Cliente: [local] `a1bd813fc` (verificação) e `113d2959d` (receptor verifica antes de aceitar) |
-| J (admissão D1) | [local] adaptador `drg_d1_windows`; **não ligado** ao motor de conexão [pend] |
+| J (admissão D1) | [local] `drg_d1_windows::join` recebe `conn_type` da sessão e entrega o stream (`into_stream`, `b0be98fa6`). Solicitante: `initiator_stream` pronto. Receptor: `admit_responder` pronto, para tarefa própria. **Ainda não chamado pelo motor** [pend] |
 | K (handshake bilateral) | [pend] |
-| L (entrega ao motor) | [pend]. Hoje `Client::start` recusa toda sessão de saída na build `drg-c1-lab` |
+| L (entrega ao motor) | [pend]. `Client::start` recusa toda sessão de saída na build `drg-c1-lab`; o stream do D1 ainda não substitui `create_relay` |
 | M (sessão remota) | [pend] |
 
 ## 3. Contratos
@@ -97,6 +97,7 @@ Estado por etapa:
 | Cliente | feature/mel023-windows-lab | `a1bd813fc` | [local] verificação do comprovante. **Sem CI** |
 | Cliente | feature/mel023-windows-lab | `113d2959d` | [local] receptor verifica o comprovante recebido com rs_pk. **Sem CI** |
 | Cliente | feature/mel023-windows-lab | (commit seguinte) | [local] testes de `relay_receipt` na lista obrigatória do CI |
+| Cliente | feature/mel023-windows-lab | `3096d4b59`, `b0be98fa6` | [local] solicitante verifica comprovante antes do D1; D1 entrega o stream e aceita `conn_type` da sessão. **Sem CI** |
 | Servidor | feature/mel023-authorization | `42aad7d` | [local] comprovante ao iniciador. **Sem CI** |
 | Servidor | feature/mel023-authorization | `3d92f13` | [local] comprovante ao receptor. **Sem CI** |
 | Central | feature/mel023-central-authorization | `fe22ae6` | [local] sem push, por decisão |
