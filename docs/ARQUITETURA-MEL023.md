@@ -42,9 +42,9 @@ Estado por etapa:
 | G (seleção de transporte) | [pend] |
 | H (punch direto autenticado) | [pend] |
 | I (comprovante campo 1000) | Servidor: [local] `42aad7d` (iniciador) e `3d92f13` (receptor). Cliente: [local] `a1bd813fc` (verificação) e `113d2959d` (receptor verifica antes de aceitar) |
-| J (admissão D1) | [local] `drg_d1_windows::join` recebe `conn_type` da sessão e entrega o stream (`into_stream`, `b0be98fa6`). Solicitante: `initiator_stream` pronto. Receptor: `admit_responder` pronto, para tarefa própria. **Ainda não chamado pelo motor** [pend] |
-| K (handshake bilateral) | [pend] |
-| L (entrega ao motor) | [pend]. `Client::start` recusa toda sessão de saída na build `drg-c1-lab`; o stream do D1 ainda não substitui `create_relay` |
+| J (admissão D1) | Solicitante: `initiator_stream` entregue ao motor pelo `lab_relay_start` (`9edb5f820`). Receptor: admissão em tarefa própria (`spawn_admission`, `f2f37a886`), com `conn_type` e endereço do iniciador do comprovante; entrega por `create_admitted_connection`. [local] Sem CI |
+| K (handshake bilateral) | Solicitante: identidade do par verificada com `rs_pk` antes do handshake, ID igual ao alvo autorizado, e chave negociada igual à identidade verificada; sem fallback (`9edb5f820`). Receptor: handshake seguro obrigatório em `create_tcp_connection` (`secure = true`). [local] Sem CI. **Risco residual:** o handshake não identifica o controlador; o vínculo do iniciador vem do D1 (grant e desafio assinado) |
+| L (entrega ao motor) | Solicitante e receptor integrados ao motor na build `drg-c1-lab`, somente pelo relay C2+D1. Direto, WebRTC e relay legado seguem com `bail!` (`9edb5f820`, `f2f37a886`). [local] Sem CI |
 | M (sessão remota) | [pend] |
 
 ## 3. Contratos
@@ -76,11 +76,20 @@ Estado por etapa:
 ### 3.4 D1 — admissão no relay
 
 - `RelayJoin` (crate `relay_join`), desafio de 73 bytes `DRG24D1\0\x03` + nonce + `receipt_digest`. Estados `DRG24D:waiting` e `DRG24D:ready`.
-- Cliente: `src/drg_d1_windows.rs::join` (TCP loopback, portas 32000–32999, sem entrega de stream ao motor). [local]
+- Cliente: `src/drg_d1_windows.rs::join` (TCP loopback, portas 32000–32999). Entrega o stream admitido por `into_stream`. [local] `b0be98fa6`.
+- Solicitante: `lab_relay_start` (`src/client.rs`) chama C2 (`initiate`), `initiator_stream` (D1) e exige handshake vinculado. [local] `9edb5f820`.
+- Receptor: `serve_until` recebe a `RelayResponse` com comprovante, valida-o com `accept_receipt` e consome a sessão (uso único). A admissão D1 roda em `spawn_admission` (tarefa própria) e o stream vai a `create_admitted_connection` (`src/server.rs`). [local] `f2f37a886`.
+- `conn_type` do comprovante vem do `RequestRelay` autorizado pelo C2 (`expect_receipt`). Só `DEFAULT_CONN` e `FILE_TRANSFER` são aceitos; qualquer outro é recusado.
+
+### 3.5 Endereço do participante (socket_addr)
+
+- Fonte: o HBBS, a partir da origem autenticada do `RelayResponse` do iniciador (`auth.origin.addr`). O servidor envia `socket_addr = AddrMangle(origem)` no aviso ao receptor. Mesmo significado de `socket_addr` no `PunchHoleSent`. [local] servidor `c0c662e`.
+- Uso: `create_tcp_connection` (whitelist e limite de conexões não autorizadas) recebe esse endereço. Não há valor padrão nem endereço do relay como substituto. Se o campo estiver vazio, porta 0 ou não especificado, o receptor recusa a admissão.
+- Nenhum campo novo de protocolo. O endereço não é coberto pelo comprovante D1 (o comprovante fixa sessão, UUIDs, porta e validade). O aviso chega pelo canal de registro do HBBS, o mesmo que já entrega o `DRG24C2F`. **Risco residual a verificar na homologação:** um agente de rede capaz de falsificar datagramas ao receptor poderia alterar o endereço. Esse risco é aceito até a homologação, mas não é aceito para produção sem verificação.
 
 ## 4. Decisões de segurança (sequência)
 
-1. Nenhum transporte não autorizado é liberado. `Client::start` mantém `bail!` na build `drg-c1-lab` até C2 e D1 estarem integrados ao motor.
+1. Na build `drg-c1-lab`, `Client::start` libera somente o relay C2+D1 (`lab_relay_start`). Direto, WebRTC e relay legado seguem bloqueados (fail-closed).
 2. Relay exige D1 bilateral. Uma autorização C2 não substitui o D1.
 3. Comprovante só é publicado depois que as duas mensagens C2 casam. Recusa não gera comprovante.
 4. O cliente só usa um digest depois de verificá-lo com `rs_pk`. Nunca aceita digest informado sem comprovante.
@@ -98,8 +107,11 @@ Estado por etapa:
 | Cliente | feature/mel023-windows-lab | `113d2959d` | [local] receptor verifica o comprovante recebido com rs_pk. **Sem CI** |
 | Cliente | feature/mel023-windows-lab | (commit seguinte) | [local] testes de `relay_receipt` na lista obrigatória do CI |
 | Cliente | feature/mel023-windows-lab | `3096d4b59`, `b0be98fa6` | [local] solicitante verifica comprovante antes do D1; D1 entrega o stream e aceita `conn_type` da sessão. **Sem CI** |
+| Cliente | feature/mel023-windows-lab | `9edb5f820` | [local] solicitante integrado ao motor (`lab_relay_start`); `bail!` mantido nos demais transportes. **Sem CI** |
+| Cliente | feature/mel023-windows-lab | `f2f37a886` | [local] receptor: admissão D1 em tarefa própria, `conn_type` e endereço do comprovante, entrega ao motor. **Sem CI** |
 | Servidor | feature/mel023-authorization | `42aad7d` | [local] comprovante ao iniciador. **Sem CI** |
 | Servidor | feature/mel023-authorization | `3d92f13` | [local] comprovante ao receptor. **Sem CI** |
+| Servidor | feature/mel023-authorization | `c0c662e` | [local] aviso ao receptor leva `socket_addr` do iniciador (AddrMangle). **Sem CI** |
 | Central | feature/mel023-central-authorization | `fe22ae6` | [local] sem push, por decisão |
 
 Nota: a aprovação de CI não equivale a homologação funcional. Nenhum cenário foi executado na VM win11-teste-01.
@@ -130,10 +142,8 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 
 ## 9. Pendências abertas
 
-2. Ligar `digest_from_relay_response` e `join` ao fluxo de relay do solicitante.
-3. Integrar `drg_c2_windows` ao `Client::start` (bloco C) e ao motor de conexão, mantendo o bloqueio até lá.
-4. Handshake criptográfico bilateral vinculado à autorização (bloco K).
-5. Bloqueio explícito de WebRTC e demais transportes não integrados.
-6. ~~Incluir testes de `relay_receipt` na lista obrigatória do CI~~ (feito, commit seguinte a `113d2959d`).
-7. Build Windows x64 completo e instalador NSIS rev3 (bloco E).
-8. Homologação na VM (bloco F).
+1. Compilação e CI das alterações `9edb5f820`, `f2f37a886` e `c0c662e`. Push somente após autorização; não compilado no sandbox.
+2. Risco residual do endereço do iniciador (seção 3.5) e do handshake do receptor (seção K): validar na VM.
+3. Build Windows x64 completo e instalador NSIS rev3 (bloco E). **Não preparado nesta rodada:** o repositório não tem script NSIS nem layout de instalação definido. Depende do modelo de serviço e dos caminhos de instalação, que devem ser definidos antes do script.
+4. Homologação na VM win11-teste-01 (bloco F).
+5. Bloqueio explícito de WebRTC e demais transportes: mantido por `lab_relay_start` (fail-closed) e pelo `bail!` dos demais caminhos.
