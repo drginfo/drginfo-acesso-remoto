@@ -27,6 +27,7 @@ pub struct ReceiptExpectation {
 pub fn initiator_id_digest(id: &str) -> [u8; 32] { Sha256::digest(id.as_bytes()).into() }
 
 /// Dados autenticados pela assinatura do HBBS. Somente apos verify_receipt.
+#[cfg_attr(test, derive(Debug))]
 pub struct Verified {
     pub digest: [u8; 32],              // SHA-256 dos 197 bytes: receipt_digest do D1
     pub initiator_addr: SocketAddr,    // endereco do iniciador observado pelo HBBS
