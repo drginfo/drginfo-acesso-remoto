@@ -162,3 +162,31 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 - **Segundo cliente de laboratório:** identidade gerada na própria máquina (LocalSystem, DRG_C1_LAB_PROVISION), chave aprovada fora de banda pelo administrador e vínculo emitido por aprovação MFA. Procedimento em `claude/homologacao-instalador-mel023-2026-12-08.md`, seção 7.
 - **Limite do laboratório (08/12/2026):** o registro C1 aceita, além do loopback, um único IP de origem configurado em `DRG_MEL023C1_SOURCE_IP` (faixa `192.168.122.x`). Dois clientes exigem decisão de segurança (lista explícita de IPs, novo build do HBBS). Pendente: D-1 em `claude/homologacao-instalador-mel023-2026-12-08.md`.
 - **Origem dos discos das VMs de teste:** matriz `win11-base-20261206.qcow2` somente leitura; derivados por `qemu-img -b`; rollback por cópia de arquivos, sem duplicar a base.
+
+## Escalabilidade: NAT corporativo e controles de origem (08/12/2026)
+
+Implementacao: servidor `c9effa3`, `7a54bdf`, `cb8695b` (repositorio `drginfo-rustdesk-server`). Compilacao: pendente (uma unica compilacao HBBS/HBBR). Testes automatizados do servidor: pendentes de execucao no DRG-002 (`cargo test`).
+
+Principio: o IP de origem nunca identifica uma maquina. Identidade continua sendo UUID, Ed25519, prova de posse, vinculo assinado e concessao individual. O IP e controle de rede, auditoria e protecao de infraestrutura.
+
+Controles de origem e taxa no registro C1 (HBBS):
+
+| Controle | Chave | Limite | Efeito com NAT |
+|---|---|---|---|
+| Lista de IPs de laboratorio (`DRG_MEL023C1_SOURCE_IP`) | IP | Lista explicita, sem teto de quantidade, cada IP validado na faixa do laboratorio | Restricao de laboratorio, nao de identidade |
+| Teto agregado por IP | IP | 600 registros por 60 s | Limita abuso por IDs falsos sem afetar um NAT legitimo |
+| Taxa por dispositivo | IP + ID | 30 registros por 60 s | Maquinas do mesmo NAT nao disputam orcamento |
+| IDs distintos por IP/dia | IP | 1000 | Protecao contra enumeracao; nao limita o numero de dispositivos legitimos |
+| Memoria | Mapas de taxa e de IPs | Limpeza acima de 50 mil entradas; chaves novas recusadas acima de 200 mil (fail-closed) | Crescimento de memoria limitado |
+
+Controles fora do registro:
+
+- Central, limite por IP (`IP_LIMIT` 600/min) e por agente (`AGENT_LIMIT` 60/min): o primeiro e teto de rede; o segundo e o controle de identidade.
+- HBBR, blacklist por IP (`blacklist.txt`): afeta todo o NAT. Pendencia de producao P-10: em producao, bloqueio por dispositivo no Central.
+- Central, limite global de login (100 tentativas/15 min): nao depende de IP. Pendencia de producao P-11.
+
+Central (`drginfo-central-acesso-remoto`): `DRG_MEL023_LAB_CLIENT_IP` aceita lista explicita sem teto de quantidade; cada IP validado como IPv4 privado (commit `34f1552`, `1a85802`).
+
+Etapa A (`scripts/mel023/drg-mel023-etapa-a.sh`): sem dependencia circular. Servicos sobem antes de qualquer espera. Dispositivo ausente e cadastrado sem vinculo. A chave publica do cliente entra por arquivo entregue fora de banda; o vinculo so e emitido com operacao 0 do operador (commit `222430b`).
+
+Cenario de IP compartilhado em VM: pendente. Depende de gateway NAT de laboratorio (decisao D-5), que nao sera criado agora. Antes, a homologacao funcional dos dois clientes Windows com a infraestrutura libvirt existente.
