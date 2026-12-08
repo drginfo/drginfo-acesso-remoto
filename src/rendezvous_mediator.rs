@@ -313,7 +313,9 @@ impl RendezvousMediator {
 
     #[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
     pub async fn start_all() {
-        crate::drg_c1_windows::run().await;
+        // Build de laboratorio: cria o ServerPtr do motor (mesmo tipo do modo normal) para admitir o receptor.
+        let server = crate::server::new();
+        crate::drg_c1_windows::run(server).await;
     }
 
     #[cfg(not(all(target_os = "windows", feature = "drg-c1-lab")))]

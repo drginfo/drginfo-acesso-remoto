@@ -217,7 +217,9 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
             // raw[32..48] e o UUID do solicitante no envelope DRG24C2F (ticket 32 + subject 16).
             let initiator: [u8; 16] = raw.get(32..48).ok_or("c2_invalid_forward")?
                 .try_into().map_err(|_| "c2_invalid_forward".to_owned())?;
-            crate::drg_c1_windows::expect_receipt(&p.uuid, initiator)?;
+            // Tipo de conexao autorizado pelo C2 (RequestRelay encaminhado), preservado ate o motor.
+            let conn_type = p.conn_type.enum_value().map_err(|_| "c2_invalid_conn_type".to_owned())?;
+            crate::drg_c1_windows::expect_receipt(&p.uuid, initiator, conn_type)?;
             let mut r = RelayResponse { socket_addr: p.socket_addr, uuid: p.uuid, relay_server: p.relay_server,
                 ..Default::default() };
             r.set_id(own);

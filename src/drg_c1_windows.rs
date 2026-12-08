@@ -15,12 +15,16 @@ static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
 /// Sessao RequestRelay encaminhada a este receptor e o UUID do solicitante correspondente.
 #[derive(Clone, Copy)]
-struct PendingRelay { session: [u8; 16], initiator: [u8; 16] }
+struct PendingRelay { session: [u8; 16], initiator: [u8; 16], conn_type: ConnType }
 /// Comprovante verificado com rs_pk para a sessao. Um slot: nova sessao substitui a anterior.
 #[derive(Clone)]
 pub(crate) struct VerifiedReceipt {
     pub(crate) session: [u8; 16], pub(crate) digest: [u8; 32],
     pub(crate) initiator: [u8; 16], pub(crate) initiator_id: String, pub(crate) hbbr_port: u16,
+    /// Tipo de conexao autorizado pelo C2 para a sessao (preservado ate o motor).
+    pub(crate) conn_type: ConnType,
+    /// Endereço do iniciador observado pelo HBBS (AddrMangle em RelayResponse.socket_addr).
+    pub(crate) peer_addr: std::net::SocketAddr,
 }
 static PENDING_RELAY: std::sync::Mutex<Option<PendingRelay>> = std::sync::Mutex::new(None);
 static VERIFIED_RECEIPT: std::sync::Mutex<Option<VerifiedReceipt>> = std::sync::Mutex::new(None);
@@ -44,11 +48,15 @@ pub(crate) fn lab_client_context() -> Result<LabClientContext> {
 }
 
 /// Chamada por serve_forwarded ao receber RequestRelay: registra o solicitante esperado.
-pub(crate) fn expect_receipt(session: &str, initiator: [u8; 16]) -> Result<()> {
+pub(crate) fn expect_receipt(session: &str, initiator: [u8; 16], conn_type: ConnType) -> Result<()> {
     let session = uuid::Uuid::parse_str(session).map_err(|_| "c2_invalid_session".to_owned())?;
     if session.is_nil() || initiator == [0; 16] { return Err("c2_invalid_forward".into()); }
+    // Fail-closed: somente os tipos liberados no laboratorio entram no caminho de admissao.
+    if !matches!(conn_type, ConnType::DEFAULT_CONN | ConnType::FILE_TRANSFER) {
+        return Err("c2_conn_type_not_authorized".into());
+    }
     *PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())? =
-        Some(PendingRelay { session: *session.as_bytes(), initiator });
+        Some(PendingRelay { session: *session.as_bytes(), initiator, conn_type });
     *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = None;
     Ok(())
 }
@@ -61,7 +69,7 @@ pub(crate) fn verified_digest(session: &[u8; 16]) -> Option<[u8; 32]> {
 
 /// Recebe a RelayResponse do HBBS com o comprovante (campo 1000). Aceita somente se a sessao
 /// coincidir com o RequestRelay encaminhado e o comprovante verificar com rs_pk.
-fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<()> {
+fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<VerifiedReceipt> {
     let (binding, _identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
     let pending = (*PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())?)
@@ -81,11 +89,20 @@ fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<()> {
         .map_err(|e| e.to_string())?;
     let initiator_id = rr.id().to_owned(); // ID do solicitante, enviado pelo HBBS (2f2a57e)
     if initiator_id.is_empty() { return Err("receipt_initiator_id".into()); }
-    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = Some(VerifiedReceipt {
+    // Endereço do iniciador: obrigatorio e valido. Nenhum valor padrao ou do relay e aceito.
+    if rr.socket_addr.is_empty() { return Err("receipt_peer_addr_missing".into()); }
+    let peer_addr = hbb_common::AddrMangle::decode(&rr.socket_addr);
+    if peer_addr.port() == 0 || peer_addr.ip().is_unspecified() {
+        return Err("receipt_peer_addr_invalid".into());
+    }
+    // Comprovante de uso unico: consumido aqui, uma notificacao repetida nao gera nova admissao.
+    *PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())? = None;
+    let verified = VerifiedReceipt {
         session: pending.session, digest, initiator: pending.initiator, initiator_id,
-        hbbr_port: relay.port(),
-    });
-    Ok(())
+        hbbr_port: relay.port(), conn_type: pending.conn_type, peer_addr,
+    };
+    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = Some(verified.clone());
+    Ok(verified)
 }
 
 /// Comprovante verificado para a sessao, ou None. Usado pela admissao D1 do receptor.
@@ -171,7 +188,27 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
 }
 /// Ate o prazo da proxima renovacao, atende encaminhamentos DRG24C2F que chegam no socket registrado.
 /// Pacote invalido ou falha de negociacao nao interrompe o registro: sao descartados e registrados em trace.
-async fn serve_until(socket: &UdpSocket, settings: &Settings, deadline: Instant) {
+/// Admissao D1 do receptor em tarefa propria. Ao obter `ready` do HBBR, entrega o stream ao motor
+/// (create_admitted_connection, handshake seguro obrigatorio). Falha nao derruba o registro C1.
+fn spawn_admission(server: crate::server::ServerPtr, anchor: [u8; 32], central_port: u16,
+    verified: VerifiedReceipt) {
+    hbb_common::tokio::spawn(async move {
+        let outcome: Result<()> = async move {
+            let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+                &anchor, &Config::get_id()).map_err(str::to_owned)?;
+            let admission = admit_responder(&binding, &identity, central_port, &verified,
+                verified.conn_type).await?;
+            // Sem controle de permissao previo: o acesso segue o login do motor, como no relay normal.
+            let meta = crate::server::ConnectionMeta { control_permissions: None, controlled_context: None };
+            crate::server::create_admitted_connection(server, admission.into_stream(),
+                verified.peer_addr, meta).await.map_err(|e| e.to_string())
+        }.await;
+        if let Err(e) = outcome { log::warn!("DRGinfo C1: admissao D1 do receptor: {e}"); }
+    });
+}
+
+async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::server::ServerPtr,
+    deadline: Instant) {
     loop {
         let mut buf = [0u8; 4097];
         let n = match timeout_at(deadline, socket.recv(&mut buf)).await {
@@ -182,7 +219,10 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, deadline: Instant)
         if n == 0 || n > 4096 { continue; }
         let Ok(msg) = RendezvousMessage::parse_from_bytes(&buf[..n]) else { continue; };
         if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
-            if let Err(e) = accept_receipt(rr, settings) { log::trace!("receipt not accepted: {e}"); }
+            match accept_receipt(rr, settings) {
+                Ok(verified) => spawn_admission(server.clone(), settings.anchor, settings.central_port, verified),
+                Err(e) => log::trace!("receipt not accepted: {e}"),
+            }
             continue;
         }
         let forwarded = matches!(&msg.union,
@@ -198,7 +238,7 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, deadline: Instant)
     }
 }
 
-async fn run_once(settings: &Settings) -> Result<()> {
+async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Result<()> {
     let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
     // Socket local no mesmo escopo do destino: loopback em producao, interface livre no laboratorio.
@@ -218,7 +258,7 @@ async fn run_once(settings: &Settings) -> Result<()> {
             Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
             _ => return Err("c1_register_peer_denied".into()),
         }
-        serve_until(&socket, settings, Instant::now() + Duration::from_millis((REG_INTERVAL as u64).max(3000))).await;
+        serve_until(&socket, settings, server, Instant::now() + Duration::from_millis((REG_INTERVAL as u64).max(3000))).await;
     }
 }
 
@@ -271,7 +311,7 @@ fn lab_provision_identity() -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn run() {
+pub(crate) async fn run(server: crate::server::ServerPtr) {
     if std::env::var("DRG_C1_LAB_PROVISION").as_deref() == Ok("1") {
         if let Err(code) = lab_provision_identity() { log::error!("DRGinfo C1: provisionamento de laboratorio: {}", code); }
         return;
@@ -281,7 +321,7 @@ pub(crate) async fn run() {
     }
     match SETTINGS.get() {
         Some(settings) => {
-            if let Err(code) = run_once(settings).await { log::warn!("DRGinfo C1: {}", code); }
+            if let Err(code) = run_once(settings, &server).await { log::warn!("DRGinfo C1: {}", code); }
         }
         None => log::warn!("DRGinfo C1: trusted laboratory provisioning unavailable"),
     }
@@ -330,7 +370,7 @@ mod lab_tests {
         let runtime = hbb_common::tokio::runtime::Runtime::new().expect("runtime");
         let settings = SETTINGS.get().expect("lab settings not configured");
         let outcome = runtime.block_on(async {
-            hbb_common::tokio::time::timeout(Duration::from_secs(30), run_once(settings)).await
+            hbb_common::tokio::time::timeout(Duration::from_secs(30), run_once(settings, &crate::server::new())).await
         });
         match outcome {
             Err(_elapsed) => println!("OK: registro C1 ativo por 30 s sem erro"),
