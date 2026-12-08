@@ -2519,6 +2519,40 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)
 }
 
+// DRGinfo Windows-only white label: no external custom.txt is required.
+// The public rendezvous key below is distinct from the Ed25519 key that signs custom.txt.
+#[cfg(target_os = "windows")]
+pub fn load_embedded_drginfo_client() {
+    const APP_NAME: &str = "DRGinfo Acesso Remoto";
+    // APP_NAME diferente de "RustDesk" torna is_custom_client() verdadeiro: ativa as guardas de
+    // atualizacao oficial, oculta o aviso "powered by" e faz o servico usar o mesmo nome do instalador.
+    *config::APP_NAME.write().unwrap() = APP_NAME.to_owned();
+    let mut settings = config::OVERWRITE_SETTINGS.write().unwrap();
+    #[cfg(feature = "drg-c1-lab")]
+    {
+        // Homologacao MEL023: somente o laboratorio (rede libvirt 192.168.122.0/24).
+        // A chave publica do HBBS NAO e embutida: ela muda a cada subida da etapa A e e informada
+        // pelo operador na opcao "key" (runbook, secao 8.4). Assim o build nao contem chave de producao.
+        const LAB_RENDEZVOUS: &str = "192.168.122.1:32116";
+        const LAB_RELAY: &str = "192.168.122.1:32117";
+        const LAB_API: &str = "http://192.168.122.1:32000";
+        settings.insert("custom-rendezvous-server".to_owned(), LAB_RENDEZVOUS.to_owned());
+        settings.insert("relay-server".to_owned(), LAB_RELAY.to_owned());
+        settings.insert("api-server".to_owned(), LAB_API.to_owned());
+        log::info!("DRGINFO_EMBEDDED_CONFIG_APPLIED app=DRGinfo build=lab server_configured=true");
+    }
+    #[cfg(not(feature = "drg-c1-lab"))]
+    {
+        const SERVER: &str = "drgvps.drginfo.com.br";
+        const SERVER_PUBLIC_KEY: &str = "2Rm++xgYmpHzELoyqD0WfbZU6Zp5XASuhiRaLJPEOVc=";
+        settings.insert("custom-rendezvous-server".to_owned(), SERVER.to_owned());
+        settings.insert("relay-server".to_owned(), SERVER.to_owned());
+        settings.insert("key".to_owned(), SERVER_PUBLIC_KEY.to_owned());
+        // Only report presence, never copy the server key to logs.
+        log::info!("DRGINFO_EMBEDDED_CONFIG_APPLIED app=DRGinfo build=release server_configured=true");
+    }
+}
+
 pub fn load_custom_client() {
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {

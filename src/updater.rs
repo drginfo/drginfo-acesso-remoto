@@ -187,8 +187,11 @@ fn start_auto_update_check_(rx_msg: Receiver<UpdateMsg>) {
 }
 
 fn check_update(manually: bool) -> ResultType<()> {
+    // DRGinfo: never reach the upstream RustDesk update endpoint from
+    // custom clients, including the manual menu and update worker paths.
+    // A dedicated, signed DRGinfo update channel must be built separately.
     if crate::is_custom_client() {
-        log::info!("DRGinfo: atualização oficial desabilitada para cliente personalizado.");
+        log::debug!("Upstream update check disabled for DRGinfo custom client");
         return Ok(());
     }
     // On macOS, auto-update is handled by check_update_as_root() in the service process.
