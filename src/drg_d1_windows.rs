@@ -2,7 +2,7 @@
 //! O chamador confiavel fornece identidade remota e digest do comprovante validado.
 #![allow(dead_code)]
 use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding, relay_join::RelayJoin};
-use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
+use hbb_common::{config::Config, protobuf::{Message as _, UnknownValueRef}, rendezvous_proto::*,
     tokio::{net::TcpStream, time::timeout}, Stream};
 use std::time::Duration;
 use uuid::Uuid;
@@ -68,6 +68,21 @@ pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     // Sem troca de socket, sem fallback, sem iniciar protocolo de desktop.
     Ok(LabAdmission { _stream: stream })
+}
+
+/// Campo desconhecido da RelayResponse que carrega o comprovante HBBS (ver RECEIPT_FIELD no servidor).
+pub(crate) const RECEIPT_FIELD: u32 = 1000;
+
+/// Obtem o receipt_digest somente depois de verificar o comprovante com rs_pk.
+/// Nunca aceita um digest informado sem o comprovante correspondente.
+pub(crate) fn digest_from_relay_response(rr: &RelayResponse, rs_pk: &[u8; 32],
+    exp: &crate::drg_authorization::relay_receipt::ReceiptExpectation) -> Result<[u8; 32]> {
+    let receipt = match rr.special_fields.unknown_fields().get(RECEIPT_FIELD) {
+        Some(UnknownValueRef::LengthDelimited(bytes)) => bytes,
+        _ => return Err("d1_receipt_missing".into()),
+    };
+    crate::drg_authorization::relay_receipt::verify_receipt(receipt, rs_pk, exp)
+        .map_err(|_| "d1_receipt_invalid".to_owned())
 }
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
