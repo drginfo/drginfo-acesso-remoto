@@ -32,6 +32,10 @@ on:
       publish-update-metadata:
         type: boolean
         default: false
+      windows-x64-only:
+        description: "true: so Windows x64 (MEL023). false (padrao): comportamento anterior, com todos os alvos."
+        type: boolean
+        default: false
 
 # NOTE: F-Droid builder script 'flutter/build_fdroid.sh' reads environment
 # variables from this workflow!
@@ -148,6 +152,8 @@ jobs:
   build-for-windows-flutter:
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    # Com windows-x64-only, o job so roda para a entrada x86_64 (aarch64 fica de fora).
+    if: ${{ !inputs.windows-x64-only || matrix.job.arch == 'x86_64' }}
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
@@ -576,6 +582,8 @@ jobs:
 
   build-rustdesk-android:
     needs: [generate-bridge]
+    # Nenhum job depende deste; com windows-x64-only ele nao roda.
+    if: ${{ !inputs.windows-x64-only }}
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     strategy:
@@ -875,6 +883,8 @@ jobs:
 
   build-rustdesk-linux:
     needs: [generate-bridge]
+    # Nenhum job depende deste; com windows-x64-only ele nao roda.
+    if: ${{ !inputs.windows-x64-only }}
     name: build rustdesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
     strategy:

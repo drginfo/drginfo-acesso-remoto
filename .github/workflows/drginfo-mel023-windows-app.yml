@@ -22,3 +22,5 @@ jobs:
       upload-tag: drginfo-mel023-lab
       publish-update-metadata: false
       extra-features: drg-c1-lab
+      # Restringe o pipeline a Windows x64 (sem ARM64, Linux e Android). Padrao do reutilizavel: false.
+      windows-x64-only: true
