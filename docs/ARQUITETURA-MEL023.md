@@ -41,7 +41,7 @@ Estado por etapa:
 | F (negociação C2 pelo HBBS) | [impl] no servidor; integração no solicitante [pend] |
 | G (seleção de transporte) | [pend] |
 | H (punch direto autenticado) | [pend] |
-| I (comprovante campo 1000) | Servidor: [local] `42aad7d` (iniciador) e `3d92f13` (receptor). Cliente: [local] `a1bd813fc` (verificação) |
+| I (comprovante campo 1000) | Servidor: [local] `42aad7d` (iniciador) e `3d92f13` (receptor). Cliente: [local] `a1bd813fc` (verificação) e `113d2959d` (receptor verifica antes de aceitar) |
 | J (admissão D1) | [local] adaptador `drg_d1_windows`; **não ligado** ao motor de conexão [pend] |
 | K (handshake bilateral) | [pend] |
 | L (entrega ao motor) | [pend]. Hoje `Client::start` recusa toda sessão de saída na build `drg-c1-lab` |
@@ -70,7 +70,8 @@ Estado por etapa:
 - Entrega: iniciador (na `RelayResponse` de resposta) e receptor (`RelayResponse` enviada ao `responder_addr`). Ambas no servidor. [local] `42aad7d`, `3d92f13`.
 - Verificação no cliente: `verify_receipt` (`libs/drg-authorization/src/relay_receipt.rs`) confere magic, tamanho, audiência, sessão, UUIDs na ordem, porta, validade (≤ 20 s) e assinatura com `rs_pk`. Devolve o SHA-256 dos 146 bytes, que é o `receipt_digest` do D1. [local] `a1bd813fc`.
 - Separação de domínios: o `id_pk` assinado pelo HBBS começa com `0x0a` (tag protobuf); o comprovante começa com `0x44`, que não inicia mensagem protobuf válida.
-- **Pendente:** o receptor ainda não verifica o comprovante recebido (o `serve_until` ignora a `RelayResponse`). Pendente também ligar `digest_from_relay_response` ao fluxo de relay.
+- Receptor: `serve_until` aceita a `RelayResponse` com comprovante somente se a sessão coincidir com o `RequestRelay` encaminhado e o comprovante verificar com `rs_pk`. Digest disponível por `verified_digest` (commit `113d2959d`). [local]
+- **Pendente:** ligar o digest ao D1 do receptor e do solicitante ao fluxo de relay.
 
 ### 3.4 D1 — admissão no relay
 
@@ -94,6 +95,8 @@ Estado por etapa:
 | Cliente | feature/mel023-windows-lab | `c7a669191` | [impl] CI #14 aprovado (21 min 26 s). Publicado |
 | Cliente | feature/mel023-windows-lab | `a0dc2b42c` | [local] documentação de continuidade |
 | Cliente | feature/mel023-windows-lab | `a1bd813fc` | [local] verificação do comprovante. **Sem CI** |
+| Cliente | feature/mel023-windows-lab | `113d2959d` | [local] receptor verifica o comprovante recebido com rs_pk. **Sem CI** |
+| Cliente | feature/mel023-windows-lab | (commit seguinte) | [local] testes de `relay_receipt` na lista obrigatória do CI |
 | Servidor | feature/mel023-authorization | `42aad7d` | [local] comprovante ao iniciador. **Sem CI** |
 | Servidor | feature/mel023-authorization | `3d92f13` | [local] comprovante ao receptor. **Sem CI** |
 | Central | feature/mel023-central-authorization | `fe22ae6` | [local] sem push, por decisão |
@@ -126,11 +129,10 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 
 ## 9. Pendências abertas
 
-1. Receptor: verificar o comprovante recebido (`serve_until`) e guardar o digest da sessão.
 2. Ligar `digest_from_relay_response` e `join` ao fluxo de relay do solicitante.
 3. Integrar `drg_c2_windows` ao `Client::start` (bloco C) e ao motor de conexão, mantendo o bloqueio até lá.
 4. Handshake criptográfico bilateral vinculado à autorização (bloco K).
 5. Bloqueio explícito de WebRTC e demais transportes não integrados.
-6. Incluir testes de `relay_receipt` na lista obrigatória do CI.
+6. ~~Incluir testes de `relay_receipt` na lista obrigatória do CI~~ (feito, commit seguinte a `113d2959d`).
 7. Build Windows x64 completo e instalador NSIS rev3 (bloco E).
 8. Homologação na VM (bloco F).
