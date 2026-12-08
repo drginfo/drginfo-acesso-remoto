@@ -260,6 +260,7 @@ pub async fn lookup_subject(host: std::net::IpAddr, port: u16, anchor: &[u8; 32]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ring::signature::KeyPair;
 
     // Vetores gerados pelo mesmo formato da Central (directory_v2.py) com chave de teste fixa.
     const REQUEST_HEX: &str = "445247696e666f2f4d454c3032332f6469726563746f72792d726571756573742f76310011111111111111111111111111111111000934303035303036303000000000000000012222222222222222222222222222222222222222222222222222222222222222";
