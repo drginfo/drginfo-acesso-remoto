@@ -25,6 +25,24 @@ pub(crate) struct VerifiedReceipt {
 static PENDING_RELAY: std::sync::Mutex<Option<PendingRelay>> = std::sync::Mutex::new(None);
 static VERIFIED_RECEIPT: std::sync::Mutex<Option<VerifiedReceipt>> = std::sync::Mutex::new(None);
 
+/// Contexto do cliente de laboratorio para iniciar sessoes de saida pelo C2 e D1.
+pub(crate) struct LabClientContext {
+    pub(crate) binding: Binding,
+    pub(crate) identity: DeviceIdentity,
+    pub(crate) anchor: [u8; 32],
+    pub(crate) hbbs_port: u16,
+    pub(crate) central_port: u16,
+}
+
+/// Monta o contexto a partir das configuracoes do laboratorio e do vinculo instalado.
+pub(crate) fn lab_client_context() -> Result<LabClientContext> {
+    let s = SETTINGS.get().ok_or("lab settings not configured")?;
+    let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+        &s.anchor, &Config::get_id()).map_err(str::to_owned)?;
+    Ok(LabClientContext { binding, identity, anchor: s.anchor, hbbs_port: s.hbbs_port,
+        central_port: s.central_port })
+}
+
 /// Chamada por serve_forwarded ao receber RequestRelay: registra o solicitante esperado.
 pub(crate) fn expect_receipt(session: &str, initiator: [u8; 16]) -> Result<()> {
     let session = uuid::Uuid::parse_str(session).map_err(|_| "c2_invalid_session".to_owned())?;

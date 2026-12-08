@@ -389,7 +389,10 @@ impl Client {
     )> {
         #[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
         {
-            bail!("DRGinfo: C1 laboratory only; outgoing sessions disabled");
+            // Unico caminho de saida na build de laboratorio: C2 + D1 + handshake vinculado.
+            // Punch direto, WebRTC e relay legado permanecem inacessiveis nesta build.
+            let _ = (key, token);
+            return Self::lab_relay_start(peer, conn_type, interface).await;
         }
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
@@ -417,6 +420,64 @@ impl Client {
                 Ok((x.0, x.1))
             }
         }
+    }
+
+    /// Sessao de saida do laboratorio MEL023 pelo relay: C2 (solicitacao autorizada pela Central),
+    /// admissao D1 bilateral com comprovante verificado, identidade do par verificada contra o
+    /// ID autorizado e handshake seguro obrigatorio. Qualquer falha encerra sem fallback.
+    #[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+    async fn lab_relay_start(
+        peer: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+    ) -> ResultType<(
+        (Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str),
+        (i32, String),
+    )> {
+        // Somente sessao de desktop e transferencia de arquivos. Demais tipos continuam bloqueados.
+        if conn_type != ConnType::DEFAULT_CONN && conn_type != ConnType::FILE_TRANSFER {
+            bail!("DRGinfo lab: connection type not authorized");
+        }
+        let ctx = crate::drg_c1_windows::lab_client_context()?;
+        let mut req = RendezvousMessage::new();
+        req.set_request_relay(RequestRelay {
+            id: peer.to_owned(),
+            uuid: uuid::Uuid::new_v4().to_string(),
+            secure: true,
+            conn_type: conn_type.into(),
+            ..Default::default()
+        });
+        let initiated = crate::drg_c2_windows::initiate(&ctx.binding, &ctx.identity, &ctx.anchor,
+            ctx.hbbs_port, ctx.central_port, peer, req)
+            .await
+            .map_err(|e| hbb_common::anyhow::anyhow!(e))?;
+        let relay = initiated.relay.as_ref()
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("c2 relay admission missing"))?;
+        // Identidade do par: o ID assinado pelo HBBS (rs_sk, verificado com rs_pk) precisa ser
+        // exatamente o ID autorizado pela Central para o alvo solicitado.
+        let rs_key = Config::get_option("key");
+        let rs_pk = get_rs_pk(&rs_key)
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("rs_pk unavailable"))?;
+        let signed_id_pk = match &initiated.reply.union {
+            Some(rendezvous_message::Union::RelayResponse(rr)) => rr.pk().to_vec(),
+            _ => bail!("c2 reply without signed identity"),
+        };
+        let (id, pk) = decode_id_pk(&signed_id_pk, &rs_pk)?;
+        if id != peer {
+            bail!("peer identity does not match the authorized target");
+        }
+        let mut stream = crate::drg_c2_windows::initiator_stream(&ctx.binding, &ctx.identity,
+            ctx.central_port, peer, relay, conn_type)
+            .await
+            .map_err(|e| hbb_common::anyhow::anyhow!(e))?;
+        // Handshake obrigatorio. secure_connection cairia em texto puro se a identidade nao
+        // validasse; por isso exigimos que a chave devolvida seja exatamente a verificada acima.
+        let secured = Self::secure_connection(peer, signed_id_pk, &rs_key, &mut stream).await?;
+        if secured.as_deref() != Some(&pk[..]) {
+            bail!("handshake not bound to the authorized identity");
+        }
+        interface.update_direct(Some(false));
+        Ok(((stream, false, secured, None, "Relay"), (0, String::new())))
     }
 
     /// Start a new connection.

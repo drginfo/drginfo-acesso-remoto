@@ -395,6 +395,18 @@ pub async fn create_relay_connection(
     }
 }
 
+/// Entrada do lado controlado para um stream ja admitido pelo D1 (laboratorio MEL023). O HBBR ja
+/// pareou o stream na admissao, entao nao ha novo RequestRelay: segue direto para o handshake
+/// seguro, como o fim de create_relay_connection_.
+pub async fn create_admitted_connection(
+    server: ServerPtr,
+    stream: hbb_common::Stream,
+    peer_addr: SocketAddr,
+    meta: ConnectionMeta,
+) -> ResultType<()> {
+    create_tcp_connection(server, stream, peer_addr, true, meta).await
+}
+
 async fn create_relay_connection_(
     server: ServerPtr,
     relay_server: String,
