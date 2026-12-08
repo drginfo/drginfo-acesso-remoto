@@ -133,4 +133,17 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     }
 }
 
+/// Receptor: resolve o UUID do solicitante pelo encaminhamento DRG24C2F, amarrado ao ticket da negociacao.
+/// Devolve o UUID e a referencia de vinculo verificadas no registro assinado pela ancora; `respond` as confere.
+pub(crate) async fn resolve_peer(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
+    central_port: u16, forwarded: RendezvousMessage) -> Result<(Uuid, BindingRef)> {
+    let raw = decode_token(forwarded, "DRG24C2F:")?;
+    if raw.len() <= 48 || raw.len() > LIMIT || raw[..32] == [0;32] { return Err("c2_invalid_forward".into()); }
+    let ticket: [u8;32] = raw[..32].try_into().map_err(|_| "c2_invalid_ticket".to_owned())?;
+    let peer = Uuid::from_slice(&raw[32..48]).map_err(|_| "c2_invalid_forward".to_owned())?;
+    if peer.is_nil() { return Err("c2_invalid_forward".into()); }
+    let resolved = directory_v2::lookup_subject(lab_host()?, central_port, anchor, identity, binding, peer, &ticket).await?;
+    Ok((peer, resolved.target_ref))
+}
+
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
