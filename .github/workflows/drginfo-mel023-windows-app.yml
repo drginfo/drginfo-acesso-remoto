@@ -1,0 +1,20 @@
+# Aplicativo Windows x64 DRGinfo MEL023 para laboratorio: chama o build upstream com a feature drg-c1-lab.
+# Sem segredos: o job de assinatura do upstream fica desligado quando o segredo de assinatura nao existe.
+name: DRGinfo MEL023 - aplicativo Windows x64 (laboratorio)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    # Reutiliza o pipeline upstream. A unica diferenca e extra-features, que liga drg-c1-lab no build
+    # Windows. Os demais jobs do pipeline upstream tambem rodam; isso custa tempo de CI, nao muda o app.
+    uses: ./.github/workflows/drginfo-build-windows.yml
+    with:
+      upload-artifact: true
+      upload-tag: drginfo-mel023-lab
+      publish-update-metadata: false
+      extra-features: drg-c1-lab

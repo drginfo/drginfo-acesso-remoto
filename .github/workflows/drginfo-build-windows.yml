@@ -3,6 +3,10 @@ name: DRGinfo - build de teste (Windows, Linux, Android)
 on:
   workflow_dispatch:
     inputs:
+      extra-features:
+        description: "Features Cargo extras do build Windows (ex.: drg-c1-lab). Vazio = build padrao."
+        type: string
+        default: ""
       upload-artifact:
         description: "Gera os executaveis como artifacts do workflow (nao publica release)"
         type: boolean
@@ -15,6 +19,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      extra-features:
+        description: "Features Cargo extras do build Windows (ex.: drg-c1-lab). Vazio = build padrao."
+        type: string
+        default: ""
       upload-artifact:
         type: boolean
         default: true
@@ -318,7 +326,19 @@ jobs:
         run: |
           # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
-          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+          # extra-features (vazio no build padrao) acrescenta features Cargo, ex.: drg-c1-lab.
+          # Com extras: --print-features lista as features do build.py; o cargo recebe a lista completa
+          # e o build.py so empacota (--skip-cargo), o mesmo padrao do passo de testes.
+          if ("${{ inputs.extra-features }}" -ne "") {
+            $base = (python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }} --print-features).Trim()
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --locked --release --lib --features "$base,${{ inputs.extra-features }}"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }} --skip-cargo
+          } else {
+            python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec ${{ matrix.job.build-args }}
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mv ./flutter/build/windows/${{ matrix.job.flutter-arch }}/runner/Release ./rustdesk
 
           # Download usbmmidd_v2.zip and extract it to ./rustdesk
