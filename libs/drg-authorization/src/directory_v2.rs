@@ -100,12 +100,13 @@ pub fn verify_record(raw: &[u8], signature: &[u8; 64], anchor: &[u8; 32], now: u
     Ok(Resolved { target_subject, target_ref })
 }
 
-/// Consulta a Central de laboratorio (somente loopback, mesmo limite do grant v2) e verifica o registro.
-pub async fn lookup(port: u16, anchor: &[u8; 32], identity: &DeviceIdentity,
+/// Consulta a Central de laboratorio em host explicito da lista exata (lab_endpoint) e verifica o registro.
+pub async fn lookup(host: std::net::IpAddr, port: u16, anchor: &[u8; 32], identity: &DeviceIdentity,
     binding: &BindingV2, target_id: &str) -> Result<Resolved> {
     if !(32000..=32999).contains(&port) {
         return Err("invalid_lab_port".into());
     }
+    crate::lab_endpoint::check_lab_endpoint(&host.to_string()).map_err(str::to_owned)?;
     if !(6..=64).contains(&target_id.len()) || !target_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("invalid_target_id".into());
     }
@@ -121,7 +122,7 @@ pub async fn lookup(port: u16, anchor: &[u8; 32], identity: &DeviceIdentity,
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(5))
         .build().map_err(|_| "http_client_error".to_owned())?;
-    let url = format!("http://127.0.0.1:{port}/api/v2/access/directory");
+    let url = format!("http://{host}:{port}/api/v2/access/directory");
     let mut response = client.post(url).json(&request).send().await
         .map_err(|_| "central_unavailable".to_owned())?;
     if response.status().as_u16() != 200 {

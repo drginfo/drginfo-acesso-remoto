@@ -312,3 +312,4 @@ pub mod transport_v2;
 /// DRGinfo: signed provisioning v2; lab only.
 pub mod provisioning_v2;
 pub mod directory_v2;
+pub mod lab_endpoint;

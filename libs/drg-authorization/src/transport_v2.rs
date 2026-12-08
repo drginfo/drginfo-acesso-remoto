@@ -41,8 +41,7 @@ pub async fn request_grant_v2_at(host:std::net::IpAddr, port:u16, context:&Conte
     issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
     context.validate()?;
     if !(32000..=32999).contains(&port) { return Err("invalid_lab_port".into()); }
-    let lab_host_ok = host.is_loopback() || matches!(host, std::net::IpAddr::V4(v4) if v4.octets()[..3]==[192,168,122]);
-    if !lab_host_ok { return Err("invalid_lab_host".into()); }
+    if crate::lab_endpoint::check_lab_endpoint(&host.to_string()).is_err() { return Err("invalid_lab_host".into()); }
     let encoded: [u8;113] = context.encode().try_into().map_err(|_| "invalid_context")?;
     let proof = identity.sign(&wire::request_bytes(&encoded,binding)?)?;
     let request = Request { audience:context.audience.to_string(),subject:context.subject.to_string(),
