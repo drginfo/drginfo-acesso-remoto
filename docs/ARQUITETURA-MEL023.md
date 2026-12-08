@@ -190,3 +190,40 @@ Central (`drginfo-central-acesso-remoto`): `DRG_MEL023_LAB_CLIENT_IP` aceita lis
 Etapa A (`scripts/mel023/drg-mel023-etapa-a.sh`): sem dependencia circular. Servicos sobem antes de qualquer espera. Dispositivo ausente e cadastrado sem vinculo. A chave publica do cliente entra por arquivo entregue fora de banda; o vinculo so e emitido com operacao 0 do operador (commit `222430b`).
 
 Cenario de IP compartilhado em VM: pendente. Depende de gateway NAT de laboratorio (decisao D-5), que nao sera criado agora. Antes, a homologacao funcional dos dois clientes Windows com a infraestrutura libvirt existente.
+
+## Mobilidade, NAT e autorização: consolidação (08/12/2026)
+
+Princípio: identidade, vínculo e autorização não dependem de IP. O IP entra apenas como controle de rede, auditoria e proteção de infraestrutura.
+
+Independência da rede (verificada no código):
+
+- Registros assinados (vínculo, autorização e concessão) não contêm IP. Campos: ID, chave pública, organização, geração e validade.
+- A concessão v2 é emitida pela Central (`issue_v2`), que chama `locked(ids)`. Essa função recusa identidade revogada. Concessão válida por até 30 s.
+- O comprovante D1 carrega o endereço do iniciador. Mudança de rede torna o comprovante antigo incompatível: ele não é reaproveitado, e uma nova negociação é obrigatória (requisitos 14 e 15).
+- Upstream: mudança de IP com a mesma chave pública não causa `UUID_MISMATCH`. `IP_CHANGES` só registra a mudança, não bloqueia.
+
+Bloqueios, separados por natureza:
+
+| Mecanismo | Escopo | Uso |
+|---|---|---|
+| Revogação de identidade (`revoke`, `revoked_at`) | Dispositivo | Administrativo. Não grava IP em nenhuma lista. Outros dispositivos do mesmo NAT não são afetados |
+| `BLOCKLIST` do HBBR (`blocklist.txt`) | IP | Emergencial, por arquivo. Recusa conexão do IP inteiro. Afeta todo o NAT |
+| `BLACKLIST` do HBBR (`blacklist.txt`) | IP | Emergencial, por arquivo. Reduz a velocidade do IP |
+| `IP_BLOCKER` do HBBS | IP + ID e IP agregado | Limites de registro (ver abaixo) |
+| `IP_LIMIT` e `AGENT_LIMIT` da Central | IP e agente | Teto de rede e controle de identidade por agente |
+| Login web | Global e usuário | Não depende de IP. Global: pendência P-11 |
+| Restrição de IP no cliente Windows | Laboratório | Somente o host do HBBS de laboratório (`check_lab_hbbs_host`). Nenhuma restrição permanente de IP do cliente |
+
+Limites de registro no HBBS (configuráveis e validados, commit `c660e6f`):
+
+| Variável | Padrão | Faixa | Efeito |
+|---|---|---|---|
+| `DRG_MEL023C1_RATE_DEVICE` | 30 | 1 a 1000 | Registros por dispositivo (IP\|ID) na janela de 60 s |
+| `DRG_MEL023C1_RATE_IP` | 600 | 1 a 100000 | Registros agregados por IP na janela de 60 s. Limita IDs falsos |
+| `DRG_MEL023C1_IDS_PER_IP_DAY` | 1000 | 1 a 1000000 | IDs distintos por IP por dia. Protege contra enumeração |
+
+Valor inválido recusa o registro (fail-closed). Limites de memória (50 mil, 200 mil e 50 mil entradas) são limites de engenharia, não de política.
+
+Lista de IPs de laboratório (`DRG_MEL023C1_SOURCE_IP` e `DRG_MEL023_LAB_CLIENT_IP`): restrição do ambiente experimental, não exigência da arquitetura de produção. Sem teto de quantidade. Cada IP validado.
+
+Pendência de integração: `issue_v2` ainda não tem rota HTTP. O caminho de produção depende de P-02 e P-03.
