@@ -236,3 +236,29 @@ Then translate that source into the file's target language (infer the language f
 * New English-text keys use sentence case, not Title Case: `Use ID whitelisting`, **not** `Use ID Whitelisting`. Acronyms (ID, IP, 2FA…) stay uppercase. Legacy Title-Case keys (e.g. `Use IP Whitelisting`) stay as-is — do not rename them.
 * Since the key itself is the English display text, a sentence-case key usually needs **no** `en.rs` entry; add one only when the display text must differ from the key (e.g. `*_tip` keys).
 * Append each new key to `template.rs` (with `""`) and to every `src/lang/*.rs` file (translated, or `""` if unsure; always `""` for `it.rs`), at the end of the list.
+
+## Projeto MEL023 — ambientes e referências (DRGinfo)
+
+Registro operacional, atualizado em 08/12/2026. Valores de segredo não são registrados aqui.
+
+### Notebook físico DRG-002 (ambiente oficial)
+
+* Debian GNU/Linux; Python 3.14; acesso funcional ao GitHub.
+* Repositório do cliente: `/home/daniel/projetos/drginfo-rustdesk-fork` (remoto `drginfo/drginfo-acesso-remoto`, branch `feature/mel023-windows-lab`).
+* Repositório da Central: `/home/daniel/projetos/drginfo-central-acesso-remoto`.
+* Ambiente virtual dos testes Django da Central: `/home/daniel/projetos/drginfo-central-acesso-remoto/.venv-mel023e` (Django 5.2.19, cryptography 51.0.0). Não recriar nem reinstalar.
+
+### Ambiente de execução do assistente (distinto do notebook)
+
+* Limitações próprias de rede, interpretadores e ferramentas. Python 3.10; sem o venv da Central; sem cargo; sem acesso ao GitHub.
+* Diretórios compartilhados ou montados não significam execução no sistema operacional do notebook. Erros de PyPI, interpretador ou rede desse ambiente não são do notebook físico.
+
+### Baseline de continuidade
+
+* Cliente (fork): `4b1830b08` (HEAD local e remoto, `feature/mel023-windows-lab`).
+* Central: `745409a` (commit local, sem push).
+* Bloco A (Central, `resolve_subject` por UUID): 16/16 testes Django aprovados no notebook DRG-002.
+
+### Regra de conferência
+
+Antes de afirmar ausência de arquivo, commit ou dependência, conferir qual ambiente e qual clone estão sendo usados (`git log --oneline -1`, `git cat-file -t <sha>`), e consultar o inventário em `claude/inventario-acesso-remoto-2026-12-07.md` no projeto.
