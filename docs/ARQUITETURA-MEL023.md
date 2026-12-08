@@ -160,7 +160,7 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 - **Procedimento de homologação:** `claude/homologacao-instalador-mel023-2026-12-08.md` (Project).
 - **Instalador de laboratório gerado (08/12/2026):** NSIS v3.13-1 no DRG-002, 38.834.575 bytes, SHA-256 do instalador `a6f1a6f5343ff8608b7105e214fa9a7cef39742bc8838d135a6b2ee37457298b`. O hash do `software.zip` interno (`bca59f94…f934`) é outro valor e não identifica o instalador.
 - **Segundo cliente de laboratório:** identidade gerada na própria máquina (LocalSystem, DRG_C1_LAB_PROVISION), chave aprovada fora de banda pelo administrador e vínculo emitido por aprovação MFA. Procedimento em `claude/homologacao-instalador-mel023-2026-12-08.md`, seção 7.
-- **Limite do laboratório (08/12/2026):** o registro C1 aceita, além do loopback, um único IP de origem configurado em `DRG_MEL023C1_SOURCE_IP` (faixa `192.168.122.x`). Dois clientes exigem decisão de segurança (lista explícita de IPs, novo build do HBBS). Pendente: D-1 em `claude/homologacao-instalador-mel023-2026-12-08.md`.
+- **Limite do laboratório (08/12/2026, atualizado):** o gate C1 aceita loopback e a lista explícita de IPs de laboratório em `DRG_MEL023C1_SOURCE_IP` (lista separada por vírgula, sem teto de quantidade, cada IP validado na faixa `192.168.122.x`). A etapa A repassa essa lista ao HBBS. Commits `c9effa3`, `cb8695b` e `1a85802`. A exigência de um único IP foi superada pela decisão D-1.
 - **Origem dos discos das VMs de teste:** matriz `win11-base-20261206.qcow2` somente leitura; derivados por `qemu-img -b`; rollback por cópia de arquivos, sem duplicar a base.
 
 ## Escalabilidade: NAT corporativo e controles de origem (08/12/2026)
@@ -214,7 +214,7 @@ Bloqueios, separados por natureza:
 | Login web | Global e usuário | Não depende de IP. Global: pendência P-11 |
 | Restrição de IP no cliente Windows | Laboratório | Somente o host do HBBS de laboratório (`check_lab_hbbs_host`). Nenhuma restrição permanente de IP do cliente |
 
-Limites de registro no HBBS (configuráveis e validados, commit `c660e6f`):
+Limites de registro no HBBS (configuráveis e validados, commit `c660e6f`; compilados e testados no commit corretivo `1547e1305`, ver a seção final):
 
 | Variável | Padrão | Faixa | Efeito |
 |---|---|---|---|
@@ -227,3 +227,30 @@ Valor inválido recusa o registro (fail-closed). Limites de memória (50 mil, 20
 Lista de IPs de laboratório (`DRG_MEL023C1_SOURCE_IP` e `DRG_MEL023_LAB_CLIENT_IP`): restrição do ambiente experimental, não exigência da arquitetura de produção. Sem teto de quantidade. Cada IP validado.
 
 Pendência de integração: `issue_v2` ainda não tem rota HTTP. O caminho de produção depende de P-02 e P-03.
+
+## Verificação do servidor MEL023 (08/12/2026, commit 1547e1305)
+
+Comprovado por hash no notebook DRG-002:
+
+- **Commit do servidor:** `1547e1305c452d0e804faec17b47bf1464c7dcf6`. É o corretivo sobre `c660e6f`: a listagem administrativa `ip-blocker` lia a forma antiga de `IP_BLOCKER`, o que causava E0609 e E0616 na compilação. A correção muda só essa listagem.
+- **Compilação única:** tentativa 1, em 2026-12-08T21:12:07Z, 2 min 28 s, Rust 1.100.1, `cargo build --locked`.
+- **Binários** em `build-1547e1305-t1/debug`: HBBS `1d868f9dd9dec187c2353b4f64d564da06f5e46a92fd435f417a13df752c25b5`; HBBR `15a279efe7299f66597657e17519c23c5b437ab81bbff196e59b695bd1a9d544`. `Cargo.lock`: `cc121631f7596d4662a638cccde70b63a403a227d3c68c82da001bd021c83365`.
+- **Binários anteriores** preservados: `build-e28f2bbd0-t1`, `build-26d1f69f7-t1` e `build-etapa-a`.
+
+Relatado pelo operador (os logs não estão no ambiente de documentação):
+
+- `reg_rate_tests`: 7 de 7 aprovados.
+- `lab_source_tests`: 5 de 5 aprovados.
+- Central Django (`DRG_TEST=1`, perfil `settings_mel023v2_lab`): 15 de 15 aprovados.
+- Total: 27 testes, zero falhas.
+
+Limite: os testes são de unidade. Não substituem a homologação funcional de C1, C2 e D1 com dois clientes.
+
+**Configuração de laboratório propagada pela etapa A:**
+
+- Central: `DRG_MEL023_LAB_CLIENT_IP` (lista de IPs de cliente).
+- HBBS: `DRG_MEL023C1_SOURCE_IP` (mesma lista) e `DRG_MEL023C1_BINDINGS` (pares chave pública→ID, um por dispositivo).
+
+**Segundo cliente:** domínio com overlay novo da matriz, UUID, MAC, NVRAM e TPM próprios, e identidade gerada na própria máquina. Os scripts `preparar-cliente-2.sh` e `subir-laboratorio-dois-clientes.sh` ficam no notebook, fora do repositório (pendência P-12).
+
+**Pendências que continuam abertas:** P-02 (rota HTTP de `issue_v2`), P-03 (enrolamento com prova de posse e MFA), P-10 (bloqueio por IP no HBBR em produção) e P-11 (limite global de login).
