@@ -67,7 +67,7 @@ async fn exchange(binding: &Binding, identity: &DeviceIdentity, host: std::net::
 /// Retorno e apenas sinalizacao do laboratorio, nunca prova de admissao D1.
 pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
     hbbs_port: u16, central_port: u16, target_id: &str,
-    msg: RendezvousMessage) -> Result<RendezvousMessage> {
+    msg: RendezvousMessage) -> Result<Initiated> {
     if target_id.is_empty() { return Err("c2_empty_target_id".into()); }
     let (operation, session) = match &msg.union {
         Some(rendezvous_message::Union::PunchHoleRequest(p)) if p.id == target_id =>
@@ -84,12 +84,51 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
     let resolved = directory_v2::lookup(host, central_port, anchor, identity, binding, target_id).await?;
     let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), resolved.target_subject, operation, payload)?;
     let reply = exchange(binding, identity, host, hbbs_port, central_port, req, resolved.target_ref).await?;
-    match (&reply.union, session) {
-        (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => Ok(reply),
+    // No relay, o comprovante e verificado antes de qualquer admissao. Falha encerra sem fallback.
+    let relay = match (&reply.union, session) {
+        (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => None,
         (Some(rendezvous_message::Union::RelayResponse(r)), Some(id))
-            if r.uuid == id.to_string() && r.refuse_reason.is_empty() => Ok(reply),
-        _ => Err("c2_unexpected_reply".into()),
-    }
+            if r.uuid == id.to_string() && r.refuse_reason.is_empty() => {
+            let hbbr_port = r.relay_server.parse::<std::net::SocketAddr>()
+                .map_err(|_| "c2_invalid_relay".to_owned())?.port();
+            Some(RelayAdmission {
+                session: id, target: resolved.target_subject, hbbr_port,
+                receipt_digest: initiator_digest(binding, r, id, resolved.target_subject)?,
+            })
+        }
+        _ => return Err("c2_unexpected_reply".into()),
+    };
+    Ok(Initiated { reply, relay })
+}
+
+/// Resposta de initiate. No relay, traz o comprovante ja verificado com rs_pk.
+pub(crate) struct Initiated { pub(crate) reply: RendezvousMessage, pub(crate) relay: Option<RelayAdmission> }
+
+/// Dados da admissao D1 do solicitante. O digest so existe depois da verificacao do comprovante.
+pub(crate) struct RelayAdmission {
+    pub(crate) session: Uuid, pub(crate) target: Uuid, pub(crate) hbbr_port: u16,
+    pub(crate) receipt_digest: [u8; 32],
+}
+
+/// Verifica o comprovante da RelayResponse do solicitante: iniciador = este cliente, receptor = alvo.
+fn initiator_digest(binding: &Binding, r: &RelayResponse, session: Uuid, target: Uuid) -> Result<[u8; 32]> {
+    let rs_pk = crate::common::get_rs_pk(&Config::get_option("key"))
+        .ok_or_else(|| "rs_pk_unavailable".to_owned())?.0;
+    let relay: std::net::SocketAddr = r.relay_server.parse().map_err(|_| "c2_invalid_relay".to_owned())?;
+    let exp = crate::drg_authorization::relay_receipt::ReceiptExpectation {
+        audience: binding.hbbr_audience(), session,
+        first: binding.subject(), second: target, // iniciador, depois receptor
+        port: relay.port(), now: wall()?,
+    };
+    crate::drg_d1_windows::digest_from_relay_response(r, &rs_pk, &exp).map_err(|e| e.to_string())
+}
+
+/// Admissao D1 bilateral do solicitante, com o digest verificado por initiate. O stream admitido
+/// ainda nao e entregue ao motor RustDesk: essa ponte pertence ao bloco C e continua bloqueada.
+pub(crate) async fn admit_initiator(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+    target_id: &str, relay: &RelayAdmission) -> Result<crate::drg_d1_windows::LabAdmission> {
+    crate::drg_d1_windows::join(binding, identity, relay.hbbr_port, central_port, relay.target,
+        target_id, relay.session, relay.receipt_digest).await
 }
 
 /// Decodifica encaminhamento C2. Nao confundir ticket com autenticacao do HBBS.
