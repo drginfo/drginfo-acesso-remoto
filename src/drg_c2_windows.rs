@@ -146,4 +146,40 @@ pub(crate) async fn resolve_peer(binding: &Binding, identity: &DeviceIdentity, a
     Ok((peer, resolved.target_ref))
 }
 
+/// Receptor: atende um encaminhamento DRG24C2F. Resolve o solicitante pelo registro assinado, monta a
+/// resposta que a negociacao exige (mesmo pedido, com o ID deste receptor) e a envia pelo C2.
+/// Nao abre punch, relay nem sessao local: isso pertence ao motor de conexao, ainda nao integrado.
+pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
+    hbbs_port: u16, central_port: u16, forwarded: RendezvousMessage) -> Result<()> {
+    let raw = decode_token(forwarded.clone(), "DRG24C2F:")?;
+    let original = RendezvousMessage::parse_from_bytes(raw.get(48..).ok_or("c2_invalid_forward")?)
+        .map_err(|_| "c2_invalid_forward_protobuf".to_owned())?;
+    let own = binding.rustdesk_id().to_owned();
+    let reply = match original.union {
+        Some(rendezvous_message::Union::FetchLocalAddr(p)) => {
+            let mut m = RendezvousMessage::new();
+            m.set_local_addr(LocalAddr { id: own, socket_addr: p.socket_addr, relay_server: p.relay_server,
+                ..Default::default() });
+            m
+        }
+        Some(rendezvous_message::Union::PunchHole(p)) => {
+            let mut m = RendezvousMessage::new();
+            m.set_punch_hole_sent(PunchHoleSent { id: own, socket_addr: p.socket_addr, relay_server: p.relay_server,
+                ..Default::default() });
+            m
+        }
+        Some(rendezvous_message::Union::RequestRelay(p)) => {
+            let mut r = RelayResponse { socket_addr: p.socket_addr, uuid: p.uuid, relay_server: p.relay_server,
+                ..Default::default() };
+            r.set_id(own);
+            let mut m = RendezvousMessage::new();
+            m.set_relay_response(r);
+            m
+        }
+        _ => return Err("c2_invalid_forward".into()),
+    };
+    let (peer, peer_ref) = resolve_peer(binding, identity, anchor, central_port, forwarded.clone()).await?;
+    respond(binding, identity, hbbs_port, central_port, peer, peer_ref, forwarded, reply).await
+}
+
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }

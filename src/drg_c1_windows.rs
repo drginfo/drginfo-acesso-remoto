@@ -3,7 +3,7 @@
 use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding,
     registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
-    rendezvous_proto::*, tokio::{net::UdpSocket, time::{sleep, timeout}}};
+    rendezvous_proto::*, tokio::{net::UdpSocket, time::{timeout, timeout_at, Instant}}};
 use std::{sync::OnceLock, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
@@ -79,6 +79,31 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     send(socket, &frame).await?;
     receive(socket).await
 }
+/// Ate o prazo da proxima renovacao, atende encaminhamentos DRG24C2F que chegam no socket registrado.
+/// Pacote invalido ou falha de negociacao nao interrompe o registro: sao descartados e registrados em trace.
+async fn serve_until(socket: &UdpSocket, settings: &Settings, deadline: Instant) {
+    loop {
+        let mut buf = [0u8; 4097];
+        let n = match timeout_at(deadline, socket.recv(&mut buf)).await {
+            Err(_) => return,
+            Ok(Ok(n)) => n,
+            Ok(Err(_)) => return,
+        };
+        if n == 0 || n > 4096 { continue; }
+        let Ok(msg) = RendezvousMessage::parse_from_bytes(&buf[..n]) else { continue; };
+        let forwarded = matches!(&msg.union,
+            Some(rendezvous_message::Union::Hc(hc)) if hc.token.starts_with("DRG24C2F:"));
+        if !forwarded { continue; }
+        let attended = async {
+            let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+                &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+            crate::drg_c2_windows::serve_forwarded(&binding, &identity, &settings.anchor,
+                settings.hbbs_port, settings.central_port, msg).await
+        };
+        if let Err(e) = attended.await { log::trace!("c2 forward not served: {e}"); }
+    }
+}
+
 async fn run_once(settings: &Settings) -> Result<()> {
     let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
@@ -99,7 +124,7 @@ async fn run_once(settings: &Settings) -> Result<()> {
             Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
             _ => return Err("c1_register_peer_denied".into()),
         }
-        sleep(Duration::from_millis((REG_INTERVAL as u64).max(3000))).await;
+        serve_until(&socket, settings, Instant::now() + Duration::from_millis((REG_INTERVAL as u64).max(3000))).await;
     }
 }
 
