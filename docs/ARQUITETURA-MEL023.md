@@ -149,3 +149,12 @@ Remotos: o `origin` do cliente aponta para `drginfo/drginfo-acesso-remoto` e é 
 3. Build Windows x64 completo e instalador NSIS rev3 (bloco E). **Não preparado:** o repositório não tem script NSIS nem layout de instalação definido.
 4. Homologação na VM win11-teste-01 (bloco F).
 5. Bloqueio de WebRTC e demais transportes: mantido por `lab_relay_start` (fail-closed) e pelo `bail!` dos demais caminhos. A conexão direta autorizada continua no escopo final da MEL023.
+
+## Aplicativo de laboratório e instalador de homologação (08/12/2026)
+
+- **Artefato do aplicativo:** workflow `drginfo-mel023-windows-app.yml` gera `rustdesk-unsigned-windows-x86_64` a partir de `de54eb910` (push na branch de laboratório; `workflow_dispatch` só existe quando o arquivo está na branch padrão).
+- **Restrição de alvos:** entrada `windows-x64-only` no reutilizável `drginfo-build-windows.yml` (padrão `false`). O wrapper MEL023 passa `true`: ARM64 Windows, Linux e Android não rodam. Nenhum job depende dos jobs Linux e Android.
+- **Instalador:** o script `scripts/drg-compilar-instalador-windows-mel023.sh` valida o build, cria `software.zip` com a raiz na pasta do executável, grava o SHA-256 em `Executar-Cliente.ps1` e chama o `makensis`. Não inclui motor 1.5.3, chaves, vínculos nem identidades.
+- **Estado persistente:** a identidade e o vínculo ficam em `ProgramData` (`DRGinfo\MEL023\lab`). O desinstalador remove só o diretório de instalação; reinstalar não apaga o estado.
+- **Laboratório:** os HBBS/HBBR novos são escolhidos por `MEL_BIN_DIR` no script de etapa A. Sem a variável, o comportamento anterior (`build-etapa-a`) é mantido.
+- **Procedimento de homologação:** `claude/homologacao-instalador-mel023-2026-12-08.md` (Project).
