@@ -169,6 +169,10 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
             m
         }
         Some(rendezvous_message::Union::RequestRelay(p)) => {
+            // raw[32..48] e o UUID do solicitante no envelope DRG24C2F (ticket 32 + subject 16).
+            let initiator: [u8; 16] = raw.get(32..48).ok_or("c2_invalid_forward")?
+                .try_into().map_err(|_| "c2_invalid_forward".to_owned())?;
+            crate::drg_c1_windows::expect_receipt(&p.uuid, initiator)?;
             let mut r = RelayResponse { socket_addr: p.socket_addr, uuid: p.uuid, relay_server: p.relay_server,
                 ..Default::default() };
             r.set_id(own);

@@ -13,6 +13,56 @@ struct Settings {
 }
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
+/// Sessao RequestRelay encaminhada a este receptor e o UUID do solicitante correspondente.
+#[derive(Clone, Copy)]
+struct PendingRelay { session: [u8; 16], initiator: [u8; 16] }
+/// Comprovante verificado com rs_pk para a sessao. Um slot: nova sessao substitui a anterior.
+#[derive(Clone, Copy)]
+pub(crate) struct VerifiedReceipt { pub(crate) session: [u8; 16], pub(crate) digest: [u8; 32] }
+static PENDING_RELAY: std::sync::Mutex<Option<PendingRelay>> = std::sync::Mutex::new(None);
+static VERIFIED_RECEIPT: std::sync::Mutex<Option<VerifiedReceipt>> = std::sync::Mutex::new(None);
+
+/// Chamada por serve_forwarded ao receber RequestRelay: registra o solicitante esperado.
+pub(crate) fn expect_receipt(session: &str, initiator: [u8; 16]) -> Result<()> {
+    let session = uuid::Uuid::parse_str(session).map_err(|_| "c2_invalid_session".to_owned())?;
+    if session.is_nil() || initiator == [0; 16] { return Err("c2_invalid_forward".into()); }
+    *PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())? =
+        Some(PendingRelay { session: *session.as_bytes(), initiator });
+    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = None;
+    Ok(())
+}
+
+/// Digest do comprovante verificado para a sessao, ou None. Consumido pelo D1 do receptor.
+pub(crate) fn verified_digest(session: &[u8; 16]) -> Option<[u8; 32]> {
+    let guard = VERIFIED_RECEIPT.lock().ok()?;
+    guard.as_ref().filter(|v| &v.session == session).map(|v| v.digest)
+}
+
+/// Recebe a RelayResponse do HBBS com o comprovante (campo 1000). Aceita somente se a sessao
+/// coincidir com o RequestRelay encaminhado e o comprovante verificar com rs_pk.
+fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<()> {
+    let (binding, _identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+        &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+    let pending = (*PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())?)
+        .ok_or_else(|| "receipt_without_request".to_owned())?;
+    let session = uuid::Uuid::parse_str(&rr.uuid).map_err(|_| "receipt_session".to_owned())?;
+    if *session.as_bytes() != pending.session { return Err("receipt_session_mismatch".into()); }
+    let rs_pk = crate::common::get_rs_pk(&Config::get_option("key"))
+        .ok_or_else(|| "rs_pk_unavailable".to_owned())?.0;
+    let relay: std::net::SocketAddr = rr.relay_server.parse().map_err(|_| "receipt_relay".to_owned())?;
+    let exp = crate::drg_authorization::relay_receipt::ReceiptExpectation {
+        audience: binding.hbbr_audience(), session,
+        first: uuid::Uuid::from_bytes(pending.initiator), // iniciador, primeiro UUID do comprovante
+        second: binding.subject(),                        // este receptor, segundo UUID
+        port: relay.port(), now: wall()?,
+    };
+    let digest = crate::drg_d1_windows::digest_from_relay_response(rr, &rs_pk, &exp)
+        .map_err(|e| e.to_string())?;
+    *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? =
+        Some(VerifiedReceipt { session: pending.session, digest });
+    Ok(())
+}
+
 /// Pasta de entrada do laboratorio: binding.bin (registro assinado), binding.sig (assinatura) e anchor.pub (ancora).
 const LAB_INPUT_DIR: &str = r"C:\ProgramData\DRGinfo\MEL023\lab";
 const LAB_HBBS_PORT: u16 = 32116;
@@ -91,6 +141,10 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, deadline: Instant)
         };
         if n == 0 || n > 4096 { continue; }
         let Ok(msg) = RendezvousMessage::parse_from_bytes(&buf[..n]) else { continue; };
+        if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
+            if let Err(e) = accept_receipt(rr, settings) { log::trace!("receipt not accepted: {e}"); }
+            continue;
+        }
         let forwarded = matches!(&msg.union,
             Some(rendezvous_message::Union::Hc(hc)) if hc.token.starts_with("DRG24C2F:"));
         if !forwarded { continue; }
