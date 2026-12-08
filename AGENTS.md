@@ -262,3 +262,12 @@ Registro operacional, atualizado em 08/12/2026. Valores de segredo não são reg
 ### Regra de conferência
 
 Antes de afirmar ausência de arquivo, commit ou dependência, conferir qual ambiente e qual clone estão sendo usados (`git log --oneline -1`, `git cat-file -t <sha>`), e consultar o inventário em `claude/inventario-acesso-remoto-2026-12-07.md` no projeto.
+
+### Procedimento operacional definitivo (decisão de 08/12/2026)
+
+1. A implementação é feita no repositório do sandbox, com commits locais por tarefa.
+2. Quando o código estiver pronto para compilação, o operador faz o push no notebook DRG-002 para `drginfo/drginfo-acesso-remoto` (branch `feature/mel023-windows-lab`), sem force-push.
+3. A compilação e a validação Windows x64 ocorrem no GitHub Actions. O resultado do CI é enviado ao assistente para correção.
+4. Ausência de compilador no sandbox determina apenas onde a compilação acontece. Não impede a implementação.
+5. Não solicitar novamente decisões já esclarecidas sobre Python, Rust, ambientes, GitHub ou método de compilação.
+6. Controles MEL023 permanecem obrigatórios na versão de distribuição; não dependem apenas da feature `drg-c1-lab`.
