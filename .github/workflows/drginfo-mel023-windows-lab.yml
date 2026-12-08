@@ -72,3 +72,29 @@ jobs:
           name: DRGinfo-MEL023-Windows-LAB-${{ github.run_id }}
           path: mel023-windows.log
           if-no-files-found: warn
+
+  authorization-crate:
+    if: github.ref == 'refs/heads/feature/mel023-windows-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test authorization crate (signed directory record and grant target binding)
+        shell: bash
+        run: |
+          # Crate de autorizacao tem Cargo.lock proprio; --locked impede resolucao de versoes diferentes.
+          cargo test --locked --manifest-path libs/drg-authorization/Cargo.toml -- --nocapture 2>&1 | tee mel023-auth.log
+          test "${PIPESTATUS[0]}" -eq 0
+          # Os testes de diretorio e de alvo precisam executar de fato; zero testes nao e aprovacao.
+          for name in directory_v2::tests::accepts_record_signed_by_anchor_within_window directory_v2::tests::rejects_tampered_record_or_wrong_anchor grant_v2_wire::tests::target_ref_comes_from_signed_grant; do
+            grep -q "${name} \.\.\. ok" mel023-auth.log || { echo "teste esperado nao passou: ${name}"; exit 1; }
+          done
+      - name: Preserve authorization test log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: DRGinfo-MEL023-Authorization-${{ github.run_id }}
+          path: mel023-auth.log
+          if-no-files-found: warn
