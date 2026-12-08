@@ -2184,6 +2184,9 @@ pub async fn get_key(sync: bool) -> String {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
+    // DRGinfo: o build de laboratorio nunca usa a chave publica do RustDesk como ancora de confianca.
+    // Sem `key`, key_exchange falha fechado ("invalid public key"); nao ha fallback para a chave oficial.
+    #[cfg(not(feature = "drg-c1-lab"))]
     if key.is_empty() {
         key = config::RS_PUB_KEY.to_owned();
     }

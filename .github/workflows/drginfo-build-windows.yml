@@ -601,10 +601,9 @@ jobs:
   # The fallback for the flutter version, we use Sciter for 32bit Windows.
 
   build-rustdesk-android:
-    if: ${{ github.event_name != 'push' }}
+    # Sem push (so PR/manual) e fora do build Windows x64 (windows-x64-only).
+    if: ${{ github.event_name != 'push' && !inputs.windows-x64-only }}
     needs: [generate-bridge]
-    # Nenhum job depende deste; com windows-x64-only ele nao roda.
-    if: ${{ !inputs.windows-x64-only }}
     name: build rustdesk android apk ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.os }}
     strategy:
@@ -903,10 +902,9 @@ jobs:
 
 
   build-rustdesk-linux:
-    if: ${{ github.event_name != 'push' }}
+    # Sem push (so PR/manual) e fora do build Windows x64 (windows-x64-only).
+    if: ${{ github.event_name != 'push' && !inputs.windows-x64-only }}
     needs: [generate-bridge]
-    # Nenhum job depende deste; com windows-x64-only ele nao roda.
-    if: ${{ !inputs.windows-x64-only }}
     name: build rustdesk linux ${{ matrix.job.target }}
     runs-on: ${{ matrix.job.on }}
     strategy:
