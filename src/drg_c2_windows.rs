@@ -33,19 +33,26 @@ async fn send(stream: &mut Stream, frame: Vec<u8>) -> Result<()> {
 /// Deslocamento do grant no quadro C2: cabecalho (73 bytes) + nonce (32 bytes).
 const GRANT_AT: usize = 105;
 
-async fn exchange(binding: &Binding, identity: &DeviceIdentity, hbbs_port: u16,
+/// Host de laboratorio do C2. Reaproveita DRG_C1_LAB_HBBS_HOST do C1 (padrao loopback),
+/// mas aceita somente a lista exata: loopback e 192.168.122.1. Nunca a sub-rede inteira.
+fn lab_host() -> Result<std::net::IpAddr> {
+    let raw = std::env::var("DRG_C1_LAB_HBBS_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
+    crate::drg_authorization::lab_endpoint::check_lab_endpoint(&raw).map_err(str::to_owned)
+}
+
+async fn exchange(binding: &Binding, identity: &DeviceIdentity, host: std::net::IpAddr, hbbs_port: u16,
     central_port: u16, request: Negotiation, expected_target: BindingRef) -> Result<RendezvousMessage> {
     if !(32000..=32999).contains(&hbbs_port) || !(32000..=32999).contains(&central_port)
         || hbbs_port == central_port { return Err("c2_invalid_lab_ports".into()); }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
-    let tcp = timeout(WAIT, TcpStream::connect(("127.0.0.1", hbbs_port))).await
+    let tcp = timeout(WAIT, TcpStream::connect((host, hbbs_port))).await
         .map_err(|_| "c2_connect_timeout".to_owned())?.map_err(|_| "c2_connect".to_owned())?;
     let addr = tcp.local_addr().map_err(|_| "c2_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
     send(&mut stream, request.challenge_frame_v2()?).await?;
     let nonce: [u8;32] = decode_token(read(&mut stream).await?, "DRG24C2:")?
         .try_into().map_err(|_| "c2_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize_v2(central_port, nonce, identity, binding).await?;
+    let frame = request.authorize_v2_at(host, central_port, nonce, identity, binding).await?;
     let grant = frame.get(GRANT_AT..GRANT_AT + GRANT_LEN).ok_or("c2_invalid_frame")?;
     if wire_v2::grant_target_ref(grant).map_err(str::to_owned)? != Some(expected_target) {
         return Err("c2_target_mismatch".into());
@@ -73,9 +80,10 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
         _ => return Err("c2_invalid_request".into()),
     };
     let payload = msg.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
-    let resolved = directory_v2::lookup(central_port, anchor, identity, binding, target_id).await?;
+    let host = lab_host()?;
+    let resolved = directory_v2::lookup(host, central_port, anchor, identity, binding, target_id).await?;
     let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), resolved.target_subject, operation, payload)?;
-    let reply = exchange(binding, identity, hbbs_port, central_port, req, resolved.target_ref).await?;
+    let reply = exchange(binding, identity, host, hbbs_port, central_port, req, resolved.target_ref).await?;
     match (&reply.union, session) {
         (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => Ok(reply),
         (Some(rendezvous_message::Union::RelayResponse(r)), Some(id))
@@ -118,7 +126,7 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     let payload = reply.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
     let req = Negotiation::response(binding.hbbs_audience(), binding.subject(), expected_peer,
         operation, ticket, payload)?;
-    let result = exchange(binding, identity, hbbs_port, central_port, req, peer_ref).await?;
+    let result = exchange(binding, identity, lab_host()?, hbbs_port, central_port, req, peer_ref).await?;
     match result.union {
         Some(rendezvous_message::Union::Hc(hc)) if hc.token == "DRG24C2:accepted" => Ok(()),
         _ => Err("c2_response_not_accepted".into()),
