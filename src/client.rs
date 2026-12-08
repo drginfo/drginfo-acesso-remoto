@@ -438,7 +438,8 @@ impl Client {
         if conn_type != ConnType::DEFAULT_CONN && conn_type != ConnType::FILE_TRANSFER {
             bail!("DRGinfo lab: connection type not authorized");
         }
-        let ctx = crate::drg_c1_windows::lab_client_context()?;
+        let ctx = crate::drg_c1_windows::lab_client_context()
+            .map_err(hbb_common::anyhow::Error::msg)?;
         let mut req = RendezvousMessage::new();
         req.set_request_relay(RequestRelay {
             id: peer.to_owned(),
