@@ -86,8 +86,9 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
 
 /// Decodifica encaminhamento C2. Nao confundir ticket com autenticacao do HBBS.
 /// So responde a um solicitante esperado pelo chamador confiavel.
+/// `peer_ref` e a referencia de vinculo do solicitante, verificada pelo chamador no registro assinado.
 pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
-    hbbs_port: u16, central_port: u16, expected_peer: Uuid,
+    hbbs_port: u16, central_port: u16, expected_peer: Uuid, peer_ref: BindingRef,
     forwarded: RendezvousMessage, reply: RendezvousMessage) -> Result<()> {
     let raw = decode_token(forwarded, "DRG24C2F:")?;
     if raw.len() <= 48 || raw.len() > LIMIT || raw[..32] == [0;32]
@@ -117,7 +118,7 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     let payload = reply.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
     let req = Negotiation::response(binding.hbbs_audience(), binding.subject(), expected_peer,
         operation, ticket, payload)?;
-    let result = exchange(binding, identity, hbbs_port, central_port, req).await?;
+    let result = exchange(binding, identity, hbbs_port, central_port, req, peer_ref).await?;
     match result.union {
         Some(rendezvous_message::Union::Hc(hc)) if hc.token == "DRG24C2:accepted" => Ok(()),
         _ => Err("c2_response_not_accepted".into()),
