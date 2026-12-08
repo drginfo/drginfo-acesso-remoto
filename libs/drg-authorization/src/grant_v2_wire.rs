@@ -106,6 +106,25 @@ pub fn parse_grant(raw: &[u8], context: &[u8;CONTEXT_LEN], key: &[u8;32],
     }
     Ok(GrantFields { not_before, expires, subject: actual, target })
 }
+/// Alvo assinado pela Central dentro do grant: Some para conexao, None para registro.
+/// Estrutural apenas; a assinatura do emissor deve ser verificada pelo chamador antes.
+pub fn grant_target_ref(raw: &[u8]) -> Result<Option<BindingRef>, &'static str> {
+    if raw.len() != GRANT_LEN || !raw.starts_with(GRANT_DOMAIN) {
+        return Err("invalid_grant_format");
+    }
+    let body = &raw[GRANT_DOMAIN.len()..];
+    let context: &[u8; CONTEXT_LEN] = body[..CONTEXT_LEN].try_into().map_err(|_| "invalid_grant_format")?;
+    let target = &body[201..241];
+    if validate_context(context)? {
+        Ok(Some(BindingRef::decode(target)?))
+    } else {
+        if target != [0; 40] {
+            return Err("invalid_target_ref");
+        }
+        Ok(None)
+    }
+}
+
 pub fn proof_bytes(raw: &[u8]) -> Result<Vec<u8>, &'static str> {
     if raw.len() != GRANT_LEN || !raw.starts_with(GRANT_DOMAIN) {
         return Err("invalid_grant_format");
@@ -155,5 +174,15 @@ mod tests {
         assert_eq!(parse_grant(&r,&registration,&k,a,20).unwrap().target,None);
         let mut bad=r; *bad.last_mut().unwrap()=1;
         assert!(parse_grant(&bad,&registration,&k,a,20).is_err());
+    }
+    #[test]
+    fn target_ref_comes_from_signed_grant(){
+        let(c,k,a,b)=fixture();
+        let g=grant_bytes(&c,&k,10,30,a,Some(b)).unwrap();
+        assert_eq!(grant_target_ref(&g).unwrap(),Some(b));
+        let mut registration=c; registration[32..48].fill(0); registration[48]=1;
+        let r=grant_bytes(&registration,&k,10,30,a,None).unwrap();
+        assert_eq!(grant_target_ref(&r).unwrap(),None);
+        assert!(grant_target_ref(&g[..g.len()-1]).is_err());
     }
 }

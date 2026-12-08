@@ -1,8 +1,8 @@
 //! Transporte C2 TCP loopback experimental. Nao autoriza sessoes de desktop.
 //! O chamador futuro deve fornecer o par previamente vinculado pela Central.
 #![allow(dead_code)]
-use crate::drg_authorization::{identity::DeviceIdentity, negotiation::Negotiation,
-    provisioning_v2::BindingV2 as Binding, Operation};
+use crate::drg_authorization::{directory_v2, grant_v2_wire::{self as wire_v2, BindingRef, GRANT_LEN},
+    identity::DeviceIdentity, negotiation::Negotiation, provisioning_v2::BindingV2 as Binding, Operation};
 use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
     tokio::{net::TcpStream, time::timeout}, Stream};
 use std::time::Duration;
@@ -30,8 +30,11 @@ async fn send(stream: &mut Stream, frame: Vec<u8>) -> Result<()> {
     timeout(WAIT, stream.send_bytes(frame.into())).await
         .map_err(|_| "c2_send_timeout".to_owned())?.map_err(|_| "c2_send".to_owned())
 }
+/// Deslocamento do grant no quadro C2: cabecalho (73 bytes) + nonce (32 bytes).
+const GRANT_AT: usize = 105;
+
 async fn exchange(binding: &Binding, identity: &DeviceIdentity, hbbs_port: u16,
-    central_port: u16, request: Negotiation) -> Result<RendezvousMessage> {
+    central_port: u16, request: Negotiation, expected_target: BindingRef) -> Result<RendezvousMessage> {
     if !(32000..=32999).contains(&hbbs_port) || !(32000..=32999).contains(&central_port)
         || hbbs_port == central_port { return Err("c2_invalid_lab_ports".into()); }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
@@ -43,15 +46,20 @@ async fn exchange(binding: &Binding, identity: &DeviceIdentity, hbbs_port: u16,
     let nonce: [u8;32] = decode_token(read(&mut stream).await?, "DRG24C2:")?
         .try_into().map_err(|_| "c2_invalid_nonce_length".to_owned())?;
     let frame = request.authorize_v2(central_port, nonce, identity, binding).await?;
+    let grant = frame.get(GRANT_AT..GRANT_AT + GRANT_LEN).ok_or("c2_invalid_frame")?;
+    if wire_v2::grant_target_ref(grant).map_err(str::to_owned)? != Some(expected_target) {
+        return Err("c2_target_mismatch".into());
+    }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(&mut stream, frame).await?;
     read(&mut stream).await
 }
 
-/// Preparar solicitacao. UUID e ID remoto devem vir de cadastro confiavel.
+/// Preparar solicitacao. O UUID e a referencia do alvo vem do registro de diretorio assinado
+/// pela ancora (nunca de configuracao do cliente) e o grant precisa repetir essa referencia.
 /// Retorno e apenas sinalizacao do laboratorio, nunca prova de admissao D1.
-pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity,
-    hbbs_port: u16, central_port: u16, target: Uuid, target_id: &str,
+pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
+    hbbs_port: u16, central_port: u16, target_id: &str,
     msg: RendezvousMessage) -> Result<RendezvousMessage> {
     if target_id.is_empty() { return Err("c2_empty_target_id".into()); }
     let (operation, session) = match &msg.union {
@@ -65,8 +73,9 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity,
         _ => return Err("c2_invalid_request".into()),
     };
     let payload = msg.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
-    let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), target, operation, payload)?;
-    let reply = exchange(binding, identity, hbbs_port, central_port, req).await?;
+    let resolved = directory_v2::lookup(central_port, anchor, identity, binding, target_id).await?;
+    let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), resolved.target_subject, operation, payload)?;
+    let reply = exchange(binding, identity, hbbs_port, central_port, req, resolved.target_ref).await?;
     match (&reply.union, session) {
         (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => Ok(reply),
         (Some(rendezvous_message::Union::RelayResponse(r)), Some(id))
