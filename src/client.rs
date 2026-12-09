@@ -524,6 +524,7 @@ impl Client {
     }
 
     /// Start a new connection.
+    async fn _start(
         peer: &str,
         key: &str,
         token: &str,
