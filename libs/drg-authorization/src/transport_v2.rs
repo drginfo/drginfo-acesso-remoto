@@ -42,6 +42,32 @@ pub async fn request_grant_v2_at(host:std::net::IpAddr, port:u16, context:&Conte
     context.validate()?;
     if !(32000..=32999).contains(&port) { return Err("invalid_lab_port".into()); }
     if crate::lab_endpoint::check_lab_endpoint(&host.to_string()).is_err() { return Err("invalid_lab_host".into()); }
+    send_grant(&grant_url_v2(host, port), context, identity, issuer, binding).await
+}
+
+/// Endereco fixo da Central de producao (Caddy publicado). Nao vem de configuracao nem de rede.
+pub const PRODUCTION_GRANT_URL: &str = "https://agentes.drginfo.com.br/api/v2/access/grants";
+
+/// Concessao de producao por HTTPS. Mesmo pedido, mesma resposta e mesma verificacao de
+/// `request_grant_v2_at`; muda somente o destino (sem laboratorio, sem HTTP e sem redirecionamento).
+pub async fn request_grant_v2_production(context:&Context, identity:&DeviceIdentity,
+    issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
+    context.validate()?;
+    send_grant(PRODUCTION_GRANT_URL, context, identity, issuer, binding).await
+}
+
+/// Concessao pelo destino explicito: laboratorio (request_grant_v2_at) ou producao (HTTPS fixo).
+pub async fn request_grant_v2_via(central:crate::central::Central, context:&Context, identity:&DeviceIdentity,
+    issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
+    match central {
+        crate::central::Central::Lab { host, port } => request_grant_v2_at(host, port, context, identity, issuer, binding).await,
+        crate::central::Central::Production => request_grant_v2_production(context, identity, issuer, binding).await,
+    }
+}
+
+/// Envio comum: assina o pedido com a chave do dispositivo, envia JSON e verifica a concessao devolvida.
+async fn send_grant(url:&str, context:&Context, identity:&DeviceIdentity,
+    issuer:&[u8;32], binding:BindingRef) -> Result<VerifiedGrant,String> {
     let encoded: [u8;113] = context.encode().try_into().map_err(|_| "invalid_context")?;
     let proof = identity.sign(&wire::request_bytes(&encoded,binding)?)?;
     let request = Request { audience:context.audience.to_string(),subject:context.subject.to_string(),
@@ -50,7 +76,7 @@ pub async fn request_grant_v2_at(host:std::net::IpAddr, port:u16, context:&Conte
         generation:binding.generation(),digest:hex::encode(binding.digest()),request_signature:hex::encode(proof) };
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(3)).timeout(Duration::from_secs(5)).build().map_err(|_| "http_client_error")?;
-    let mut response = client.post(grant_url_v2(host, port))
+    let mut response = client.post(url)
         .json(&request).send().await.map_err(|_| "central_unavailable")?;
     if response.status().as_u16()!=200 { return Err("authorization_denied".into()); }
     let mut body=Vec::new();
@@ -101,5 +127,15 @@ mod grant_url_tests {
     fn url_uses_given_host_and_port() {
         assert_eq!(grant_url_v2(IpAddr::V4(Ipv4Addr::LOCALHOST), 32000), "http://127.0.0.1:32000/api/v2/access/grants");
         assert_eq!(grant_url_v2(IpAddr::V4(Ipv4Addr::new(192,168,122,1)), 32000), "http://192.168.122.1:32000/api/v2/access/grants");
+    }
+}
+
+#[cfg(test)]
+mod production_transport_tests {
+    use super::PRODUCTION_GRANT_URL;
+
+    #[test]
+    fn production_grant_url_is_fixed_https_on_public_central() {
+        assert_eq!(PRODUCTION_GRANT_URL, "https://agentes.drginfo.com.br/api/v2/access/grants");
     }
 }

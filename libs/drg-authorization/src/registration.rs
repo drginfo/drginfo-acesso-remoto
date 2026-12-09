@@ -94,3 +94,27 @@ mod v2_frame_tests {
         assert!(large.challenge_frame_v2().is_err());
     }
 }
+
+impl Registration {
+    /// Destino explicito da Central: laboratorio (authorize_v2_at) ou producao (authorize_v2_production).
+    pub async fn authorize_v2_via(self, central: crate::central::Central, nonce: [u8;32], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        match central {
+            crate::central::Central::Lab { host, port } => self.authorize_v2_at(host, port, nonce, identity, binding).await,
+            crate::central::Central::Production => self.authorize_v2_production(nonce, identity, binding).await,
+        }
+    }
+    /// Producao: concessao pela Central publica por HTTPS. Mesmas validacoes de authorize_v2_at.
+    pub async fn authorize_v2_production(self, nonce: [u8;32], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        let ctx=Context { audience: self.audience, subject: self.subject, target: Uuid::nil(), operation: self.operation, request_hash: hash_payload(&self.payload), challenge: nonce };
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs();
+        binding.check_time(now)?;
+        if ctx.subject!=binding.subject() || ctx.audience!=binding.hbbs_audience() || identity.public_key()!=*binding.device_key() || nonce==[0;32] { return Err("v2_binding_mismatch".into()); }
+        if self.payload.len() > 4096 - 25 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let reference=crate::grant_v2_wire::BindingRef::new(binding.generation(),*binding.digest())?;
+        let grant=crate::transport_v2::request_grant_v2_production(&ctx,identity,binding.grant_issuer(),reference).await?;
+        let mut frame=self.header(2); frame[..8].copy_from_slice(b"DRG24C1\0");
+        frame.extend_from_slice(&nonce); frame.extend_from_slice(&grant.grant); frame.extend_from_slice(&grant.issuer_signature); frame.extend_from_slice(&grant.device_signature); frame.extend_from_slice(&self.payload);
+        Ok(frame)
+    }
+}
+

@@ -92,3 +92,29 @@ impl RelayJoin {
         Ok(frame)
     }
 }
+
+impl RelayJoin {
+    /// Destino explicito da Central. Laboratorio: authorize_v2 (Central em loopback, inalterado).
+    /// Producao: mesmas validacoes, concessao pela Central publica por HTTPS.
+    pub async fn authorize_v2_via(self, central: crate::central::Central, challenge: &[u8], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        let crate::central::Central::Lab { port, .. } = central else {
+            return self.authorize_v2_production(challenge, identity, binding).await;
+        };
+        self.authorize_v2(port, challenge, identity, binding).await
+    }
+    async fn authorize_v2_production(self, challenge: &[u8], identity:&DeviceIdentity, binding:&crate::provisioning_v2::BindingV2) -> Result<Vec<u8>,String> {
+        if challenge.len()!=73 || &challenge[..9]!=b"DRG24D1\0\x03" { return Err("invalid_relay_challenge_v2".into()); }
+        let nonce: [u8;32]=challenge[9..41].try_into().map_err(|_| "invalid_relay_challenge_v2")?;
+        let digest: [u8;32]=challenge[41..73].try_into().map_err(|_| "invalid_relay_challenge_v2")?;
+        let ctx=self.context(nonce,digest);
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs();
+        binding.check_time(now)?;
+        if ctx.subject!=binding.subject() || ctx.audience!=binding.hbbr_audience() || identity.public_key()!=*binding.device_key() || nonce==[0;32] { return Err("v2_binding_mismatch".into()); }
+        if self.payload.len() > 4096 - 57 - 32 - crate::grant_v2_wire::GRANT_LEN - 128 { return Err("v2_payload_too_large".into()); }
+        let reference=crate::grant_v2_wire::BindingRef::new(binding.generation(),*binding.digest())?;
+        let grant=crate::transport_v2::request_grant_v2_production(&ctx,identity,binding.grant_issuer(),reference).await?;
+        let mut frame=self.header(2); frame[..8].copy_from_slice(b"DRG24D1\0");
+        frame.extend_from_slice(&nonce); frame.extend_from_slice(&grant.grant); frame.extend_from_slice(&grant.issuer_signature); frame.extend_from_slice(&grant.device_signature); frame.extend_from_slice(&self.payload);
+        Ok(frame)
+    }
+}

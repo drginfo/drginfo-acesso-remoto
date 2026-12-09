@@ -257,6 +257,78 @@ pub async fn lookup_subject(host: std::net::IpAddr, port: u16, anchor: &[u8; 32]
     verify_subject_record(&raw, &sig, anchor, now, binding.subject(), target_subject, ticket)
 }
 
+/// Envio e leitura limitada do registro assinado. Sem redirecionamento, sem proxy.
+async fn post_record<T: serde::Serialize>(url: String, request: &T) -> Result<(Vec<u8>, [u8; 64])> {
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(10))
+        .build().map_err(|_| "http_client_error".to_owned())?;
+    let mut response = client.post(url).json(request).send().await
+        .map_err(|_| "central_unavailable".to_owned())?;
+    if response.status().as_u16() != 200 {
+        return Err("directory_denied".into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "invalid_response".to_owned())? {
+        if body.len() + chunk.len() > MAX_RESPONSE {
+            return Err("response_too_large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let result: Response = serde_json::from_slice(&body).map_err(|_| "invalid_response".to_owned())?;
+    let raw = hex::decode(&result.record).map_err(|_| "invalid_directory_encoding".to_owned())?;
+    let sig: [u8; 64] = hex::decode(&result.signature).map_err(|_| "invalid_directory_encoding".to_owned())?
+        .try_into().map_err(|_| "invalid_directory_signature_length".to_owned())?;
+    Ok((raw, sig))
+}
+
+/// Consulta por ID no destino explicito. Laboratorio: `lookup` inalterado. Producao: HTTPS fixo,
+/// mesmo pedido assinado e mesma verificacao do registro pela ancora.
+pub async fn lookup_via(central: crate::central::Central, anchor: &[u8; 32], identity: &DeviceIdentity,
+    binding: &BindingV2, target_id: &str) -> Result<Resolved> {
+    if let crate::central::Central::Lab { host, port } = central {
+        return lookup(host, port, anchor, identity, binding, target_id).await;
+    }
+    if !(6..=64).contains(&target_id.len()) || !target_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("invalid_target_id".into());
+    }
+    let binding_ref = BindingRef::new(binding.generation(), *binding.digest()).map_err(str::to_owned)?;
+    let proof = identity.sign(&request_bytes(binding.subject(), target_id, binding_ref))?;
+    let request = Request {
+        subject: binding.subject().to_string(),
+        target_id: target_id.to_owned(),
+        generation: binding.generation(),
+        digest: hex::encode(binding.digest()),
+        request_signature: hex::encode(proof),
+    };
+    let (raw, sig) = post_record(central.url("/api/v2/access/directory")?, &request).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "invalid_clock".to_owned())?.as_secs();
+    verify_record(&raw, &sig, anchor, now, binding.subject(), target_id)
+}
+
+/// Consulta por UUID do par (C2) no destino explicito. Laboratorio: `lookup_subject` inalterado.
+pub async fn lookup_subject_via(central: crate::central::Central, anchor: &[u8; 32], identity: &DeviceIdentity,
+    binding: &BindingV2, target_subject: Uuid, ticket: &[u8; TICKET_LEN]) -> Result<Resolved> {
+    if let crate::central::Central::Lab { host, port } = central {
+        return lookup_subject(host, port, anchor, identity, binding, target_subject, ticket).await;
+    }
+    if target_subject.is_nil() || target_subject == binding.subject() {
+        return Err("invalid_directory_target".into());
+    }
+    let binding_ref = BindingRef::new(binding.generation(), *binding.digest()).map_err(str::to_owned)?;
+    let proof = identity.sign(&subject_request_bytes(binding.subject(), target_subject, ticket, binding_ref))?;
+    let request = SubjectRequest {
+        subject: binding.subject().to_string(),
+        target_subject: target_subject.to_string(),
+        ticket: hex::encode(ticket),
+        generation: binding.generation(),
+        digest: hex::encode(binding.digest()),
+        request_signature: hex::encode(proof),
+    };
+    let (raw, sig) = post_record(central.url("/api/v2/access/directory-subject")?, &request).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| "invalid_clock".to_owned())?.as_secs();
+    verify_subject_record(&raw, &sig, anchor, now, binding.subject(), target_subject, ticket)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

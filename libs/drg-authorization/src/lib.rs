@@ -314,3 +314,4 @@ pub mod transport_v2;
 pub mod provisioning_v2;
 pub mod directory_v2;
 pub mod lab_endpoint;
+pub mod central;
