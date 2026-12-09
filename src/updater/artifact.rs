@@ -104,6 +104,10 @@ pub(super) fn verified_update_artifact_from_release_page_url(
     update_url: &str,
     query: &UpdateArtifactQuery<'_>,
 ) -> ResultType<VerifiedUpdateArtifact> {
+    // DRGinfo: cliente DRGinfo nunca consulta a infraestrutura oficial de atualizacao do RustDesk.
+    if crate::is_custom_client() {
+        return Err(hbb_common::anyhow::anyhow!("atualizacao oficial do RustDesk bloqueada no cliente DRGinfo"));
+    }
     let release_id = release_id_from_update_url(update_url)?;
     let display_version = display_version_from_release_id(&release_id)?;
     let expected_artifact_url_prefix =
