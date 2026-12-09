@@ -2178,18 +2178,14 @@ pub async fn get_key(sync: bool) -> String {
     #[cfg(target_os = "ios")]
     let mut key = Config::get_option("key");
     #[cfg(not(target_os = "ios"))]
-    let mut key = if sync {
+    let key = if sync {
         Config::get_option("key")
     } else {
         let mut options = crate::ipc::get_options_async().await;
         options.remove("key").unwrap_or_default()
     };
-    // DRGinfo: o build de laboratorio nunca usa a chave publica do RustDesk como ancora de confianca.
-    // Sem `key`, key_exchange falha fechado ("invalid public key"); nao ha fallback para a chave oficial.
-    #[cfg(not(feature = "drg-c1-lab"))]
-    if key.is_empty() {
-        key = config::RS_PUB_KEY.to_owned();
-    }
+    // DRGinfo: nenhum build usa a chave publica oficial do RustDesk como ancora de confianca.
+    // Sem `key`, key_exchange falha fechado ("invalid public key"); nao ha fallback para RS_PUB_KEY.
     key
 }
 
@@ -2546,10 +2542,14 @@ pub fn load_embedded_drginfo_client() {
     }
     #[cfg(not(feature = "drg-c1-lab"))]
     {
-        const SERVER: &str = "drgvps.drginfo.com.br";
+        // Configuracao definitiva. Portas oficiais: HBBS 21116 (TCP/UDP), HBBR 21117 (TCP). API: Caddy -> Central.
+        const ID_SERVER: &str = "drgvps.drginfo.com.br:21116";
+        const RELAY_SERVER: &str = "drgvps.drginfo.com.br:21117";
+        const API_SERVER: &str = "https://agentes.drginfo.com.br";
         const SERVER_PUBLIC_KEY: &str = "2Rm++xgYmpHzELoyqD0WfbZU6Zp5XASuhiRaLJPEOVc=";
-        settings.insert("custom-rendezvous-server".to_owned(), SERVER.to_owned());
-        settings.insert("relay-server".to_owned(), SERVER.to_owned());
+        settings.insert("custom-rendezvous-server".to_owned(), ID_SERVER.to_owned());
+        settings.insert("relay-server".to_owned(), RELAY_SERVER.to_owned());
+        settings.insert("api-server".to_owned(), API_SERVER.to_owned());
         settings.insert("key".to_owned(), SERVER_PUBLIC_KEY.to_owned());
         // Only report presence, never copy the server key to logs.
         log::info!("DRGINFO_EMBEDDED_CONFIG_APPLIED app=DRGinfo build=release server_configured=true");
