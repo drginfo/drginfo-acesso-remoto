@@ -3,10 +3,8 @@
 name: DRGinfo MEL023 - aplicativo Windows x64 (laboratorio)
 
 on:
-  # push restrito a branch de laboratorio: o GitHub so aceita workflow_dispatch de workflow
-  # presente na branch padrao (master). Assim o artefato e gerado a cada push da branch.
-  push:
-    branches: [feature/mel023-windows-lab]
+  # Sem gatilho por push: a branch passou a gerar o candidato de producao
+  # (drginfo-mel023-producao-windows-x64.yml), evitando compilacoes duplicadas.
   workflow_dispatch:
 
 permissions:

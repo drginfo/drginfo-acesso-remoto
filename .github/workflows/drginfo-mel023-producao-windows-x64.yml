@@ -1,9 +1,12 @@
 # Candidato de producao MEL023: somente Windows x64, sem feature de laboratorio.
 # Chama o pipeline upstream com windows-x64-only=true e sem extra-features.
-# Disparo somente manual: nao publica release e nao gera artefato por push.
+# Nao publica release. O GitHub so aceita workflow_dispatch de workflow presente na branch padrao;
+# por isso o candidato e gerado pelo push da branch MEL023 (unico workflow com esse gatilho).
 name: DRGinfo MEL023 - producao Windows x64 (candidato)
 
 on:
+  push:
+    branches: [feature/mel023-windows-lab]
   workflow_dispatch:
 
 permissions:

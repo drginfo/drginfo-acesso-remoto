@@ -1,7 +1,6 @@
 name: DRGinfo MEL023 Windows x64 LAB
 on:
-  push:
-    branches: [feature/mel023-windows-lab]
+  # Sem gatilho por push: ver drginfo-mel023-producao-windows-x64.yml.
   workflow_dispatch:
 permissions:
   contents: read
