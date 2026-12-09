@@ -90,14 +90,38 @@ mod drg_identity_windows;
 #[cfg(target_os = "windows")]
 mod drg_provisioning_windows;
 
-// DRGinfo MEL023E3.5.4: mediador C1 exclusivo de laboratorio Windows.
-#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+// DRGinfo MEL023E3.5.4: mediador C1 (laboratorio com drg-c1-lab; producao pelo gate).
+#[cfg(target_os = "windows")]
 mod drg_c1_windows;
 
-// DRGinfo MEL023E3.5.5: negociacao C2 experimental, sem abrir sessoes.
-#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+// DRGinfo MEL023E3.5.5: negociacao C2 (laboratorio e producao).
+#[cfg(target_os = "windows")]
 mod drg_c2_windows;
 
-// DRGinfo MEL023E3.5.6: ingresso D1 experimental.
-#[cfg(all(target_os = "windows", feature = "drg-c1-lab"))]
+// DRGinfo MEL023E3.5.6: ingresso D1 (laboratorio e producao).
+#[cfg(target_os = "windows")]
 mod drg_d1_windows;
+
+// DRGinfo producao: sessao de saida executada pelo servico (identidade somente no LocalSystem).
+#[cfg(target_os = "windows")]
+mod drg_session_windows;
+
+// DRGinfo producao: enrolamento v2 (funcoes puras, sem rede nem Win32).
+#[allow(dead_code)]
+mod drg_enrolment_v2;
+
+// DRGinfo producao: cliente HTTP do enrolamento v2 (Windows). Exige DRG_PROVISION_ANCHOR_HEX no build.
+#[cfg(target_os = "windows")]
+mod drg_enrolment_v2_windows;
+
+// DRGinfo producao: orquestracao Windows (identidade, associacao, enrolamento, verificacao).
+#[cfg(target_os = "windows")]
+mod drg_onboarding_windows;
+
+// DRGinfo producao: gate operacional (fail-closed). Substitui o rendezvous upstream no Windows.
+#[cfg(target_os = "windows")]
+mod drg_production_windows;
+
+// DRGinfo producao: codigo de associacao de uso unico (ACL SYSTEM + DPAPI do LocalSystem).
+#[cfg(target_os = "windows")]
+mod drg_association_code_windows;

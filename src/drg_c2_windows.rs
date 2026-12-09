@@ -1,7 +1,8 @@
-//! Transporte C2 TCP loopback experimental. Nao autoriza sessoes de desktop.
-//! O chamador futuro deve fornecer o par previamente vinculado pela Central.
+//! Transporte C2 (TCP ao HBBS) com concessao da Central. Laboratorio ou producao, conforme Endpoints.
+//! O chamador fornece o par previamente vinculado pela Central.
 #![allow(dead_code)]
-use crate::drg_authorization::{directory_v2, grant_v2_wire::{self as wire_v2, BindingRef, GRANT_LEN},
+use crate::drg_c1_windows::Endpoints;
+use crate::drg_authorization::{central::Central, directory_v2, grant_v2_wire::{self as wire_v2, BindingRef, GRANT_LEN},
     identity::DeviceIdentity, negotiation::Negotiation, provisioning_v2::BindingV2 as Binding, Operation};
 use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
     tokio::{net::TcpStream, time::timeout}, Stream};
@@ -33,26 +34,30 @@ async fn send(stream: &mut Stream, frame: Vec<u8>) -> Result<()> {
 /// Deslocamento do grant no quadro C2: cabecalho (73 bytes) + nonce (32 bytes).
 const GRANT_AT: usize = 105;
 
-/// Host de laboratorio do C2. Reaproveita DRG_C1_LAB_HBBS_HOST do C1 (padrao loopback),
-/// mas aceita somente a lista exata: loopback e 192.168.122.1. Nunca a sub-rede inteira.
-fn lab_host() -> Result<std::net::IpAddr> {
-    let raw = std::env::var("DRG_C1_LAB_HBBS_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
-    crate::drg_authorization::lab_endpoint::check_lab_endpoint(&raw).map_err(str::to_owned)
+/// Destinos aceitos: producao (HBBS oficial na porta 21116) ou laboratorio (lista exata de
+/// lab_endpoint, portas 32000-32999). Qualquer outra combinacao e recusada.
+fn check_endpoints(ep: &Endpoints) -> Result<()> {
+    match ep.central {
+        Central::Production if ep.hbbs.port() == crate::drg_c1_windows::PRODUCTION_HBBS_PORT => Ok(()),
+        Central::Lab { host, port } if (32000..=32999).contains(&ep.hbbs.port()) && (32000..=32999).contains(&port)
+            && ep.hbbs.port() != port && ep.hbbs.ip() == host
+            && crate::drg_authorization::lab_endpoint::check_lab_endpoint(&host.to_string()).is_ok() => Ok(()),
+        _ => Err("c2_invalid_endpoints".into()),
+    }
 }
 
-async fn exchange(binding: &Binding, identity: &DeviceIdentity, host: std::net::IpAddr, hbbs_port: u16,
-    central_port: u16, request: Negotiation, expected_target: BindingRef) -> Result<RendezvousMessage> {
-    if !(32000..=32999).contains(&hbbs_port) || !(32000..=32999).contains(&central_port)
-        || hbbs_port == central_port { return Err("c2_invalid_lab_ports".into()); }
+async fn exchange(binding: &Binding, identity: &DeviceIdentity, ep: &Endpoints,
+    request: Negotiation, expected_target: BindingRef) -> Result<RendezvousMessage> {
+    check_endpoints(ep)?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
-    let tcp = timeout(WAIT, TcpStream::connect((host, hbbs_port))).await
+    let tcp = timeout(WAIT, TcpStream::connect(ep.hbbs)).await
         .map_err(|_| "c2_connect_timeout".to_owned())?.map_err(|_| "c2_connect".to_owned())?;
     let addr = tcp.local_addr().map_err(|_| "c2_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
     send(&mut stream, request.challenge_frame_v2()?).await?;
     let nonce: [u8;32] = decode_token(read(&mut stream).await?, "DRG24C2:")?
         .try_into().map_err(|_| "c2_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize_v2_at(host, central_port, nonce, identity, binding).await?;
+    let frame = request.authorize_v2_via(ep.central, nonce, identity, binding).await?;
     let grant = frame.get(GRANT_AT..GRANT_AT + GRANT_LEN).ok_or("c2_invalid_frame")?;
     if wire_v2::grant_target_ref(grant).map_err(str::to_owned)? != Some(expected_target) {
         return Err("c2_target_mismatch".into());
@@ -66,8 +71,7 @@ async fn exchange(binding: &Binding, identity: &DeviceIdentity, host: std::net::
 /// pela ancora (nunca de configuracao do cliente) e o grant precisa repetir essa referencia.
 /// Retorno e apenas sinalizacao do laboratorio, nunca prova de admissao D1.
 pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
-    hbbs_port: u16, central_port: u16, target_id: &str,
-    msg: RendezvousMessage) -> Result<Initiated> {
+    ep: &Endpoints, target_id: &str, msg: RendezvousMessage) -> Result<Initiated> {
     if target_id.is_empty() { return Err("c2_empty_target_id".into()); }
     let (operation, session) = match &msg.union {
         Some(rendezvous_message::Union::PunchHoleRequest(p)) if p.id == target_id =>
@@ -80,10 +84,10 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
         _ => return Err("c2_invalid_request".into()),
     };
     let payload = msg.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
-    let host = lab_host()?;
-    let resolved = directory_v2::lookup(host, central_port, anchor, identity, binding, target_id).await?;
+    check_endpoints(ep)?;
+    let resolved = directory_v2::lookup_via(ep.central, anchor, identity, binding, target_id).await?;
     let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), resolved.target_subject, operation, payload)?;
-    let reply = exchange(binding, identity, host, hbbs_port, central_port, req, resolved.target_ref).await?;
+    let reply = exchange(binding, identity, ep, req, resolved.target_ref).await?;
     // No relay, o comprovante e verificado antes de qualquer admissao. Falha encerra sem fallback.
     let relay = match (&reply.union, session) {
         (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => None,
@@ -91,8 +95,11 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
             if r.uuid == id.to_string() && r.refuse_reason.is_empty() => {
             let hbbr_port = r.relay_server.parse::<std::net::SocketAddr>()
                 .map_err(|_| "c2_invalid_relay".to_owned())?.port();
+            if ep.is_production() && hbbr_port != crate::drg_c1_windows::PRODUCTION_HBBR_PORT {
+                return Err("c2_invalid_relay".into());
+            }
             Some(RelayAdmission {
-                session: id, target: resolved.target_subject, hbbr_port,
+                session: id, target: resolved.target_subject, hbbr_port, relay_server: r.relay_server.clone(),
                 receipt_digest: initiator_digest(binding, r, id, resolved.target_subject)?,
             })
         }
@@ -107,6 +114,7 @@ pub(crate) struct Initiated { pub(crate) reply: RendezvousMessage, pub(crate) re
 /// Dados da admissao D1 do solicitante. O digest so existe depois da verificacao do comprovante.
 pub(crate) struct RelayAdmission {
     pub(crate) session: Uuid, pub(crate) target: Uuid, pub(crate) hbbr_port: u16,
+    pub(crate) relay_server: String,
     pub(crate) receipt_digest: [u8; 32],
 }
 
@@ -126,23 +134,23 @@ fn initiator_digest(binding: &Binding, r: &RelayResponse, session: Uuid, target:
 
 /// Admissao D1 bilateral do solicitante, com o digest verificado por initiate. O stream admitido
 /// ainda nao e entregue ao motor RustDesk: essa ponte pertence ao bloco C e continua bloqueada.
-pub(crate) async fn admit_initiator(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+pub(crate) async fn admit_initiator(binding: &Binding, identity: &DeviceIdentity, ep: &Endpoints,
     target_id: &str, relay: &RelayAdmission, conn_type: ConnType) -> Result<crate::drg_d1_windows::LabAdmission> {
-    crate::drg_d1_windows::join(binding, identity, relay.hbbr_port, central_port, relay.target,
+    crate::drg_d1_windows::join(binding, identity, ep, &relay.relay_server, relay.hbbr_port, relay.target,
         target_id, relay.session, relay.receipt_digest, conn_type).await
 }
 
 /// Stream do solicitante admitido no D1, pronto para o fluxo de sessao (substitui create_relay).
-pub(crate) async fn initiator_stream(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+pub(crate) async fn initiator_stream(binding: &Binding, identity: &DeviceIdentity, ep: &Endpoints,
     target_id: &str, relay: &RelayAdmission, conn_type: ConnType) -> Result<Stream> {
-    Ok(admit_initiator(binding, identity, central_port, target_id, relay, conn_type).await?.into_stream())
+    Ok(admit_initiator(binding, identity, ep, target_id, relay, conn_type).await?.into_stream())
 }
 
 /// Decodifica encaminhamento C2. Nao confundir ticket com autenticacao do HBBS.
 /// So responde a um solicitante esperado pelo chamador confiavel.
 /// `peer_ref` e a referencia de vinculo do solicitante, verificada pelo chamador no registro assinado.
 pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
-    hbbs_port: u16, central_port: u16, expected_peer: Uuid, peer_ref: BindingRef,
+    ep: &Endpoints, expected_peer: Uuid, peer_ref: BindingRef,
     forwarded: RendezvousMessage, reply: RendezvousMessage) -> Result<()> {
     let raw = decode_token(forwarded, "DRG24C2F:")?;
     if raw.len() <= 48 || raw.len() > LIMIT || raw[..32] == [0;32]
@@ -172,7 +180,7 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
     let payload = reply.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
     let req = Negotiation::response(binding.hbbs_audience(), binding.subject(), expected_peer,
         operation, ticket, payload)?;
-    let result = exchange(binding, identity, lab_host()?, hbbs_port, central_port, req, peer_ref).await?;
+    let result = exchange(binding, identity, ep, req, peer_ref).await?;
     match result.union {
         Some(rendezvous_message::Union::Hc(hc)) if hc.token == "DRG24C2:accepted" => Ok(()),
         _ => Err("c2_response_not_accepted".into()),
@@ -182,13 +190,14 @@ pub(crate) async fn respond(binding: &Binding, identity: &DeviceIdentity,
 /// Receptor: resolve o UUID do solicitante pelo encaminhamento DRG24C2F, amarrado ao ticket da negociacao.
 /// Devolve o UUID e a referencia de vinculo verificadas no registro assinado pela ancora; `respond` as confere.
 pub(crate) async fn resolve_peer(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
-    central_port: u16, forwarded: RendezvousMessage) -> Result<(Uuid, BindingRef)> {
+    ep: &Endpoints, forwarded: RendezvousMessage) -> Result<(Uuid, BindingRef)> {
     let raw = decode_token(forwarded, "DRG24C2F:")?;
     if raw.len() <= 48 || raw.len() > LIMIT || raw[..32] == [0;32] { return Err("c2_invalid_forward".into()); }
     let ticket: [u8;32] = raw[..32].try_into().map_err(|_| "c2_invalid_ticket".to_owned())?;
     let peer = Uuid::from_slice(&raw[32..48]).map_err(|_| "c2_invalid_forward".to_owned())?;
     if peer.is_nil() { return Err("c2_invalid_forward".into()); }
-    let resolved = directory_v2::lookup_subject(lab_host()?, central_port, anchor, identity, binding, peer, &ticket).await?;
+    check_endpoints(ep)?;
+    let resolved = directory_v2::lookup_subject_via(ep.central, anchor, identity, binding, peer, &ticket).await?;
     Ok((peer, resolved.target_ref))
 }
 
@@ -196,7 +205,7 @@ pub(crate) async fn resolve_peer(binding: &Binding, identity: &DeviceIdentity, a
 /// resposta que a negociacao exige (mesmo pedido, com o ID deste receptor) e a envia pelo C2.
 /// Nao abre punch, relay nem sessao local: isso pertence ao motor de conexao, ainda nao integrado.
 pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
-    hbbs_port: u16, central_port: u16, forwarded: RendezvousMessage) -> Result<()> {
+    ep: &Endpoints, forwarded: RendezvousMessage) -> Result<()> {
     let raw = decode_token(forwarded.clone(), "DRG24C2F:")?;
     let original = RendezvousMessage::parse_from_bytes(raw.get(48..).ok_or("c2_invalid_forward")?)
         .map_err(|_| "c2_invalid_forward_protobuf".to_owned())?;
@@ -230,8 +239,8 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
         }
         _ => return Err("c2_invalid_forward".into()),
     };
-    let (peer, peer_ref) = resolve_peer(binding, identity, anchor, central_port, forwarded.clone()).await?;
-    respond(binding, identity, hbbs_port, central_port, peer, peer_ref, forwarded, reply).await
+    let (peer, peer_ref) = resolve_peer(binding, identity, anchor, ep, forwarded.clone()).await?;
+    respond(binding, identity, ep, peer, peer_ref, forwarded, reply).await
 }
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }

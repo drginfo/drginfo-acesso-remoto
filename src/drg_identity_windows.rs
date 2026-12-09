@@ -54,6 +54,7 @@ extern "system" {
     fn IsWellKnownSid(sid: Handle, kind: i32) -> i32;
     fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text: *const u16, revision: u32,
         descriptor: *mut Handle, size: *mut u32) -> i32;
+    fn SetNamedSecurityInfoW(object: *const u16, kind: i32, info: u32, owner: Handle, group: Handle, dacl: Handle, sacl: Handle) -> u32;
     fn GetSecurityDescriptorControl(descriptor: Handle, control: *mut u16, revision: *mut u32) -> i32;
     fn GetSecurityDescriptorOwner(descriptor: Handle, owner: *mut Handle, defaulted: *mut i32) -> i32;
     fn GetSecurityDescriptorDacl(descriptor: Handle, present: *mut i32, acl: *mut Handle, defaulted: *mut i32) -> i32;
@@ -231,6 +232,27 @@ pub(crate) fn provision() -> Result<[u8;32]> { provision_at(STORE) }
 /// A chave publica esperada deve vir de vinculacao administrativa confiavel.
 #[allow(dead_code)]
 pub(crate) fn load(expected: &[u8;32]) -> Result<DeviceIdentity> { load_at(STORE, expected) }
+
+/// Recupera a identidade ja protegida, sem chave publica esperada. Uso restrito a retomada de interrupcao:
+/// a chave vem do proprio PKCS#8 decifrado pelo DPAPI. Ok(None) so quando a chave nao existe.
+/// ACL SYSTEM e integridade do DPAPI continuam obrigatorias (falha fechada).
+#[allow(dead_code)]
+pub(crate) fn load_existing() -> Result<Option<DeviceIdentity>> {
+    require_system()?;
+    let mut h = ptr::null_mut();
+    let path = wide(STORE);
+    let rc = unsafe { RegOpenKeyExW(HKLM, path.as_ptr(), 0, KEY_READ | VIEW64, &mut h) };
+    if rc == 2 { return Ok(None); }
+    if rc != 0 { return Err("identity_store_unavailable"); }
+    let key = Key(h);
+    validate_acl(&key)?;
+    let mut data = vec![0u8; MAX_BLOB];
+    let (mut kind, mut len) = (0, MAX_BLOB as u32);
+    if unsafe { RegQueryValueExW(key.0, wide(VALUE).as_ptr(), ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut len) } != 0
+        || kind != 3 || len == 0 || len as usize > MAX_BLOB { return Err("identity_store_invalid"); }
+    data.truncate(len as usize);
+    Ok(Some(unprotect(&data)?))
+}
 
 #[cfg(test)]
 mod tests {
@@ -550,3 +572,129 @@ pub(crate) fn install_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id
 pub(crate) fn load_binding_v2(anchor: &[u8;32], id: &str) -> Result<(crate::drg_authorization::provisioning_v2::BindingV2, DeviceIdentity)> {
     binding_v2_store::load(anchor,id)
 }
+
+// DRGinfo producao: registro de associacao (versao, chave publica, subject e ID). Sem segredo.
+// Mesma politica SYSTEM e validacao de ACL dos demais registros. Criado uma vez; atualizado por valor.
+const ASSOC_STORE: &str = r"SOFTWARE\DRGinfo-AcessoRemoto-Association-v1";
+const ASSOC_VALUE: &str = "AssociationV1";
+const ASSOC_MAX: usize = 512;
+
+/// Cria a chave e grava o primeiro registro. Recusa se a chave ja existir (nunca sobrescreve por criacao).
+#[allow(dead_code)]
+pub(crate) fn create_association_once(data: &[u8]) -> Result<()> {
+    require_system()?;
+    if data.is_empty() || data.len() > ASSOC_MAX { return Err("assoc_size"); }
+    let policy = wide(POLICY);
+    let mut descriptor = Local(ptr::null_mut());
+    let mut h = ptr::null_mut();
+    let mut disposition = 0;
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(policy.as_ptr(), 1, &mut descriptor.0, ptr::null_mut()) == 0 {
+            return Err("assoc_acl_create_failed");
+        }
+        let sa = SecurityAttributes { len: mem::size_of::<SecurityAttributes>() as u32, descriptor: descriptor.0, inherit: 0 };
+        if RegCreateKeyExW(HKLM, wide(ASSOC_STORE).as_ptr(), 0, ptr::null_mut(), 0,
+            KEY_READ | KEY_WRITE | VIEW64, &sa, &mut h, &mut disposition) != 0 {
+            return Err("assoc_store_create_failed");
+        }
+    }
+    let key = Key(h);
+    if disposition != 1 { return Err("assoc_store_already_exists"); }
+    validate_acl(&key)?;
+    unsafe {
+        if RegSetValueExW(key.0, wide(ASSOC_VALUE).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) != 0
+            || RegFlushKey(key.0) != 0 { return Err("assoc_store_write_failed"); }
+    }
+    Ok(())
+}
+
+/// Atualiza o valor de uma chave existente (ex.: pendente -> associado). Exige a chave e a ACL validas.
+#[allow(dead_code)]
+pub(crate) fn update_association(data: &[u8]) -> Result<()> {
+    require_system()?;
+    if data.is_empty() || data.len() > ASSOC_MAX { return Err("assoc_size"); }
+    let mut h = ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKLM, wide(ASSOC_STORE).as_ptr(), 0, KEY_READ | KEY_WRITE | VIEW64, &mut h) } != 0 {
+        return Err("assoc_store_unavailable");
+    }
+    let key = Key(h);
+    validate_acl(&key)?;
+    unsafe {
+        if RegSetValueExW(key.0, wide(ASSOC_VALUE).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) != 0
+            || RegFlushKey(key.0) != 0 { return Err("assoc_store_write_failed"); }
+    }
+    Ok(())
+}
+
+/// Ok(None) somente se a chave nao existir (ERROR_FILE_NOT_FOUND). Qualquer outra falha e erro fechado.
+#[allow(dead_code)]
+pub(crate) fn read_association() -> Result<Option<Vec<u8>>> {
+    require_system()?;
+    let mut h = ptr::null_mut();
+    let rc = unsafe { RegOpenKeyExW(HKLM, wide(ASSOC_STORE).as_ptr(), 0, KEY_READ | VIEW64, &mut h) };
+    if rc == 2 { return Ok(None); }
+    if rc != 0 { return Err("assoc_store_unavailable"); }
+    let key = Key(h);
+    validate_acl(&key)?;
+    let mut data = vec![0u8; ASSOC_MAX];
+    let (mut kind, mut len) = (0, ASSOC_MAX as u32);
+    if unsafe { RegQueryValueExW(key.0, wide(ASSOC_VALUE).as_ptr(), ptr::null_mut(), &mut kind, data.as_mut_ptr(), &mut len) } != 0
+        || kind != 3 || len == 0 || len as usize > ASSOC_MAX { return Err("assoc_store_invalid"); }
+    data.truncate(len as usize);
+    Ok(Some(data))
+}
+
+// DRGinfo producao: dados locais do codigo de associacao. Somente LocalSystem; DPAPI sem LOCAL_MACHINE.
+fn unprotect_bytes(blob: &[u8]) -> Result<Vec<u8>> {
+    if blob.is_empty() || blob.len() > MAX_BLOB { return Err("identity_invalid_blob_size"); }
+    let input = Blob { len: blob.len() as u32, data: blob.as_ptr() as *mut u8 };
+    let mut out = ProtectedOutput(Blob { len: 0, data: ptr::null_mut() }, true);
+    let ok = unsafe { CryptUnprotectData(&input, ptr::null_mut(), ptr::null(), ptr::null_mut(),
+        ptr::null_mut(), UI_FORBIDDEN, &mut out.0) };
+    if ok == 0 || out.0.data.is_null() || out.0.len == 0 || out.0.len as usize > MAX_BLOB {
+        return Err("identity_dpapi_unprotect_failed");
+    }
+    Ok(unsafe { slice::from_raw_parts(out.0.data, out.0.len as usize) }.to_vec())
+}
+
+/// Protege dados locais com DPAPI do LocalSystem. Somente LocalSystem.
+pub(crate) fn seal_local(data: &[u8]) -> Result<Vec<u8>> { require_system()?; protect(data) }
+/// Abre um blob DPAPI do LocalSystem. Somente LocalSystem.
+pub(crate) fn open_local(blob: &[u8]) -> Result<Vec<u8>> { require_system()?; unprotect_bytes(blob) }
+
+/// Aplica DACL protegida (sem herdar do pai) a um arquivo ou diretorio. Recebe apenas os SDDL fixos abaixo.
+fn apply_dacl(path: &str, sddl: &str) -> Result<()> {
+    require_system()?;
+    let text = wide(sddl);
+    let mut descriptor = Local(ptr::null_mut());
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut descriptor.0, ptr::null_mut()) == 0 {
+            return Err("object_acl_create_failed");
+        }
+    }
+    let (mut present, mut defaulted, mut acl) = (0, 0, ptr::null_mut());
+    unsafe {
+        if GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut defaulted) == 0 || present == 0 || acl.is_null() {
+            return Err("object_acl_create_failed");
+        }
+    }
+    let target = wide(path);
+    // SE_FILE_OBJECT = 1. DACL_SECURITY_INFORMATION (0x4) | PROTECTED_DACL_SECURITY_INFORMATION (0x80000000).
+    let rc = unsafe { SetNamedSecurityInfoW(target.as_ptr(), 1, 0x0000_0004 | 0x8000_0000,
+        ptr::null_mut(), ptr::null_mut(), acl, ptr::null_mut()) };
+    if rc != 0 { return Err("object_acl_apply_failed"); }
+    Ok(())
+}
+
+/// Diretorio privado: somente SYSTEM, herdado pelos arquivos criados dentro dele (OICI).
+pub(crate) fn lock_private_dir(path: &str) -> Result<()> {
+    require_system()?;
+    std::fs::create_dir_all(path).map_err(|_| "private_dir_create_failed")?;
+    apply_dacl(path, "D:P(A;OICI;FA;;;SY)")
+}
+/// Arquivo privado: somente SYSTEM.
+pub(crate) fn lock_private_file(path: &str) -> Result<()> {
+    require_system()?;
+    apply_dacl(path, "D:P(A;;FA;;;SY)")
+}
+

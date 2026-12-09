@@ -319,7 +319,17 @@ impl RendezvousMediator {
         crate::drg_c1_windows::run(server).await;
     }
 
-    #[cfg(not(all(target_os = "windows", feature = "drg-c1-lab")))]
+    // DRGinfo producao (Windows): sem registro upstream, sem listeners diretos e sem fallback.
+    // O acesso remoto so e liberado pelo gate de drg_production_windows (fail-closed).
+    #[cfg(all(target_os = "windows", not(feature = "drg-c1-lab")))]
+    pub async fn start_all() {
+        // ServerPtr do motor (mesmo tipo do modo normal) para admitir o receptor apos o D1.
+        let server = crate::server::new();
+        crate::drg_production_windows::run(server).await;
+    }
+
+    // Plataformas fora da entrega MEL023 (nao Windows) mantem o comportamento upstream original.
+    #[cfg(not(target_os = "windows"))]
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {

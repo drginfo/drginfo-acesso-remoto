@@ -1,4 +1,4 @@
-name: DRGinfo - build de teste (Windows, Linux, Android)
+name: DRGinfo - build de producao (Windows x64)
 
 on:
   push:
@@ -8,10 +8,11 @@ on:
       - "branding/BUILD_TRIGGER.md"
   workflow_dispatch:
     inputs:
-      extra-features:
-        description: "Features Cargo extras do build Windows (ex.: drg-c1-lab). Vazio = build padrao."
-        type: string
-        default: ""
+      # Producao: sem extra-features (drg-c1-lab nao entra no build manual). Windows x64 por padrao.
+      windows-x64-only:
+        description: "Producao: somente Windows x64 (padrao true). Nao compila Linux, Android nem Windows ARM64."
+        type: boolean
+        default: true
       upload-artifact:
         description: "Gera os executaveis como artifacts do workflow (nao publica release)"
         type: boolean
@@ -50,6 +51,9 @@ on:
 # in this file!
 
 env:
+  # Ancora publica oficial do emissor de producao (valor publico). Exigida pelo modulo
+  # drg_enrolment_v2_windows.rs via env!(). Sem este valor a compilacao Windows falha. Sem fallback.
+  DRG_PROVISION_ANCHOR_HEX: 4d23e11e3bed31cd9e169b2f297e873d4f5e41e07fdaef1d80ad11344e0182f6
   SCITER_RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503, also 1.78 has ABI change which causes our sciter version not working, https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   RUST_VERSION: "1.75" # sciter failed on m1 with 1.78 because of https://blog.rust-lang.org/2024/03/30/i128-layout-update.html
   MAC_RUST_VERSION: "1.81" # 1.81 is requred for macos, because of https://github.com/yury/cidre requires 1.81

@@ -394,6 +394,13 @@ impl Client {
             let _ = (key, token);
             return Self::lab_relay_start(peer, conn_type, interface).await;
         }
+        #[cfg(all(target_os = "windows", not(feature = "drg-c1-lab")))]
+        {
+            // Producao DRGinfo: unico caminho de saida e o relay C2 + D1 executado pelo servico.
+            // Punch direto, WebRTC e relay legado permanecem inacessiveis (fail-closed).
+            let _ = (key, token);
+            return Self::drg_session_start(peer, conn_type, interface).await;
+        }
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
@@ -438,18 +445,20 @@ impl Client {
         if conn_type != ConnType::DEFAULT_CONN && conn_type != ConnType::FILE_TRANSFER {
             bail!("DRGinfo lab: connection type not authorized");
         }
-        let ctx = crate::drg_c1_windows::lab_client_context()
+        let ctx = crate::drg_c1_windows::client_context()
             .map_err(hbb_common::anyhow::Error::msg)?;
         let mut req = RendezvousMessage::new();
         req.set_request_relay(RequestRelay {
             id: peer.to_owned(),
             uuid: uuid::Uuid::new_v4().to_string(),
             secure: true,
+            // O HBBS exige a chave publica configurada (licence_key), como no relay upstream.
+            licence_key: Config::get_option("key"),
             conn_type: conn_type.into(),
             ..Default::default()
         });
         let initiated = crate::drg_c2_windows::initiate(&ctx.binding, &ctx.identity, &ctx.anchor,
-            ctx.hbbs_port, ctx.central_port, peer, req)
+            &ctx.endpoints, peer, req)
             .await
             .map_err(|e| hbb_common::anyhow::anyhow!(e))?;
         let relay = initiated.relay.as_ref()
@@ -468,7 +477,7 @@ impl Client {
             bail!("peer identity does not match the authorized target");
         }
         let mut stream = crate::drg_c2_windows::initiator_stream(&ctx.binding, &ctx.identity,
-            ctx.central_port, peer, relay, conn_type)
+            &ctx.endpoints, peer, relay, conn_type)
             .await
             .map_err(|e| hbb_common::anyhow::anyhow!(e))?;
         // Handshake obrigatorio. secure_connection cairia em texto puro se a identidade nao
@@ -481,8 +490,40 @@ impl Client {
         Ok(((stream, false, secured, None, "Relay"), (0, String::new())))
     }
 
+    /// Sessao de saida de producao DRGinfo. O servico (LocalSystem) executa C2 + D1 com a identidade
+    /// protegida; aqui o fluxo admitido so e usado depois de verificar a identidade do par assinada pelo
+    /// HBBS e de concluir o handshake seguro vinculado a ela. Qualquer falha encerra sem fallback.
+    #[cfg(all(target_os = "windows", not(feature = "drg-c1-lab")))]
+    async fn drg_session_start(
+        peer: &str,
+        conn_type: ConnType,
+        interface: impl Interface,
+    ) -> ResultType<(
+        (Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str),
+        (i32, String),
+    )> {
+        let file_transfer = match conn_type {
+            ConnType::DEFAULT_CONN => false,
+            ConnType::FILE_TRANSFER => true,
+            _ => bail!("DRGinfo: connection type not authorized"),
+        };
+        let (mut stream, signed_id_pk) = crate::drg_session_windows::open(peer, file_transfer).await?;
+        let rs_key = Config::get_option("key");
+        let rs_pk = get_rs_pk(&rs_key)
+            .ok_or_else(|| hbb_common::anyhow::anyhow!("rs_pk unavailable"))?;
+        let (id, pk) = decode_id_pk(&signed_id_pk, &rs_pk)?;
+        if id != peer {
+            bail!("peer identity does not match the authorized target");
+        }
+        let secured = Self::secure_connection(peer, signed_id_pk, &rs_key, &mut stream).await?;
+        if secured.as_deref() != Some(&pk[..]) {
+            bail!("handshake not bound to the authorized identity");
+        }
+        interface.update_direct(Some(false));
+        Ok(((stream, false, secured, None, "Relay"), (0, String::new())))
+    }
+
     /// Start a new connection.
-    async fn _start(
         peer: &str,
         key: &str,
         token: &str,

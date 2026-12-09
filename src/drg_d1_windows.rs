@@ -1,4 +1,5 @@
-//! D1 TCP loopback experimental. Nao entrega stream ao motor de desktop.
+//! D1: admissao bilateral no HBBR com comprovante verificado e concessao RelayJoin.
+//! Laboratorio: HBBR e Central em loopback. Producao: HBBR oficial (porta 21117) e Central HTTPS.
 //! O chamador confiavel fornece identidade remota e digest do comprovante validado.
 #![allow(dead_code)]
 use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding, relay_join::RelayJoin};
@@ -33,22 +34,30 @@ impl LabAdmission {
 /// com audiencia, sessao, participantes, porta e validade conferidos.
 /// Nao usar o digest recebido do proprio HBBR como ancora independente.
 pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
-    hbbr_port: u16, central_port: u16, target: Uuid, target_id: &str,
+    ep: &crate::drg_c1_windows::Endpoints, relay_server: &str, hbbr_port: u16, target: Uuid, target_id: &str,
     session: Uuid, receipt_digest: [u8;32], conn_type: ConnType) -> Result<LabAdmission> {
-    if !(32000..=32999).contains(&hbbr_port) || !(32000..=32999).contains(&central_port)
-        || hbbr_port == central_port || target_id.is_empty() || target_id == binding.rustdesk_id()
+    use crate::drg_authorization::central::Central;
+    // Laboratorio: HBBR em loopback e relay_server canonico; producao: HBBR oficial e o relay
+    // anunciado pelo HBBS (o HBBR confere). A porta vem do comprovante verificado.
+    let (relay_server, ports_ok) = match ep.central {
+        Central::Lab { port, .. } => (format!("127.0.0.1:{hbbr_port}"),
+            (32000..=32999).contains(&hbbr_port) && (32000..=32999).contains(&port) && hbbr_port != port),
+        Central::Production => (relay_server.to_owned(), hbbr_port == crate::drg_c1_windows::PRODUCTION_HBBR_PORT
+            && relay_server.parse::<std::net::SocketAddr>().map_or(false, |a| a.port() == hbbr_port)),
+    };
+    if !ports_ok || target_id.is_empty() || target_id == binding.rustdesk_id()
         || receipt_digest == [0;32] { return Err("d1_invalid_parameters".into()); }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     // Mesmo formato de RequestRelay do laboratorio D1 homologado. conn_type vem da sessao.
     let mut msg = RendezvousMessage::new();
     msg.set_request_relay(RequestRelay {
         id: target_id.to_owned(), uuid: session.to_string(),
-        relay_server: format!("127.0.0.1:{hbbr_port}"), secure: true,
+        relay_server, secure: true,
         conn_type: conn_type.into(), ..Default::default()
     });
     let payload = msg.write_to_bytes().map_err(|_| "d1_encode".to_owned())?;
     let request = RelayJoin::new(binding.hbbr_audience(), binding.subject(), target, session, payload)?;
-    let tcp = timeout(WAIT, TcpStream::connect(("127.0.0.1", hbbr_port))).await
+    let tcp = timeout(WAIT, TcpStream::connect((ep.hbbr_host, hbbr_port))).await
         .map_err(|_| "d1_connect_timeout".to_owned())?.map_err(|_| "d1_connect".to_owned())?;
     let addr = tcp.local_addr().map_err(|_| "d1_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
@@ -58,7 +67,7 @@ pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
         || challenge[9..41] == [0;32] || challenge[41..73] != receipt_digest {
         return Err("d1_invalid_challenge_or_receipt".into());
     }
-    let frame = request.authorize_v2(central_port, &challenge, identity, binding).await?;
+    let frame = request.authorize_v2_via(ep.central, &challenge, identity, binding).await?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(&mut stream, frame).await?;
     let state = read(&mut stream, WAIT).await?;

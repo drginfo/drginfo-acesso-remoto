@@ -1,15 +1,34 @@
-//! C1 Windows experimental. Apenas UDP conectado a loopback; sem fallback.
-//! Configuracao vinda de um chamador de laboratorio (bootstrap_lab), so com a feature drg-c1-lab.
-use crate::drg_authorization::{identity::DeviceIdentity, provisioning_v2::BindingV2 as Binding,
-    registration::Registration, Operation};
+//! C1 Windows: registro autenticado no HBBS e atendimento de C2/D1 do receptor. Sem fallback.
+//! Laboratorio (feature drg-c1-lab): configuracao por bootstrap_lab. Producao: run_production,
+//! chamado pelo gate depois do vinculo verificado, com destinos fixos da infraestrutura DRGinfo.
+use crate::drg_authorization::{central::Central, identity::DeviceIdentity,
+    provisioning_v2::BindingV2 as Binding, registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
     rendezvous_proto::*, tokio::{net::UdpSocket, time::{timeout, timeout_at, Instant}}};
 use std::{sync::OnceLock, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
+
+/// Destinos do registro e das sessoes. Laboratorio ou producao; nunca configuraveis pelo usuario.
+#[derive(Clone, Copy)]
+pub(crate) struct Endpoints {
+    pub(crate) hbbs: std::net::SocketAddr,
+    /// Host onde o D1 conecta. A porta vem do comprovante verificado.
+    pub(crate) hbbr_host: std::net::IpAddr,
+    pub(crate) central: Central,
+}
+impl Endpoints {
+    pub(crate) fn is_production(&self) -> bool { self.central == Central::Production }
+}
+
+/// Producao: servidores oficiais DRGinfo (mesmos da configuracao embutida em common.rs).
+const PRODUCTION_HOST: &str = "drgvps.drginfo.com.br";
+pub(crate) const PRODUCTION_HBBS_PORT: u16 = 21116;
+pub(crate) const PRODUCTION_HBBR_PORT: u16 = 21117;
+
 struct Settings {
     anchor: [u8; 32],
-    hbbs_host: std::net::IpAddr, hbbs_port: u16, central_port: u16,
+    endpoints: Endpoints,
 }
 static SETTINGS: OnceLock<Settings> = OnceLock::new();
 
@@ -21,6 +40,8 @@ struct PendingRelay { session: [u8; 16], initiator: [u8; 16], conn_type: ConnTyp
 pub(crate) struct VerifiedReceipt {
     pub(crate) session: [u8; 16], pub(crate) digest: [u8; 32],
     pub(crate) initiator: [u8; 16], pub(crate) initiator_id: String, pub(crate) hbbr_port: u16,
+    /// relay_server anunciado pelo HBBS; repetido no RequestRelay do D1 (conferido pelo HBBR).
+    pub(crate) relay_server: String,
     /// Tipo de conexao autorizado pelo C2 para a sessao (preservado ate o motor).
     pub(crate) conn_type: ConnType,
     /// Endereço do iniciador observado pelo HBBS (AddrMangle em RelayResponse.socket_addr).
@@ -29,22 +50,20 @@ pub(crate) struct VerifiedReceipt {
 static PENDING_RELAY: std::sync::Mutex<Option<PendingRelay>> = std::sync::Mutex::new(None);
 static VERIFIED_RECEIPT: std::sync::Mutex<Option<VerifiedReceipt>> = std::sync::Mutex::new(None);
 
-/// Contexto do cliente de laboratorio para iniciar sessoes de saida pelo C2 e D1.
-pub(crate) struct LabClientContext {
+/// Contexto para iniciar sessoes de saida pelo C2 e D1 (somente LocalSystem: identidade protegida).
+pub(crate) struct ClientContext {
     pub(crate) binding: Binding,
     pub(crate) identity: DeviceIdentity,
     pub(crate) anchor: [u8; 32],
-    pub(crate) hbbs_port: u16,
-    pub(crate) central_port: u16,
+    pub(crate) endpoints: Endpoints,
 }
 
-/// Monta o contexto a partir das configuracoes do laboratorio e do vinculo instalado.
-pub(crate) fn lab_client_context() -> Result<LabClientContext> {
-    let s = SETTINGS.get().ok_or("lab settings not configured")?;
+/// Monta o contexto a partir das configuracoes ativas (laboratorio ou producao) e do vinculo instalado.
+pub(crate) fn client_context() -> Result<ClientContext> {
+    let s = SETTINGS.get().ok_or("authorization settings not configured")?;
     let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &s.anchor, &Config::get_id()).map_err(str::to_owned)?;
-    Ok(LabClientContext { binding, identity, anchor: s.anchor, hbbs_port: s.hbbs_port,
-        central_port: s.central_port })
+    Ok(ClientContext { binding, identity, anchor: s.anchor, endpoints: s.endpoints })
 }
 
 /// Chamada por serve_forwarded ao receber RequestRelay: registra o solicitante esperado.
@@ -79,6 +98,9 @@ fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<VerifiedRec
     let rs_pk = crate::common::get_rs_pk(&Config::get_option("key"))
         .ok_or_else(|| "rs_pk_unavailable".to_owned())?.0;
     let relay: std::net::SocketAddr = rr.relay_server.parse().map_err(|_| "receipt_relay".to_owned())?;
+    if settings.endpoints.is_production() && relay.port() != PRODUCTION_HBBR_PORT {
+        return Err("receipt_relay_port".into());
+    }
     let exp = crate::drg_authorization::relay_receipt::ReceiptExpectation {
         audience: binding.hbbr_audience(), session,
         first: uuid::Uuid::from_bytes(pending.initiator), // iniciador, primeiro UUID do comprovante
@@ -104,7 +126,8 @@ fn accept_receipt(rr: &RelayResponse, settings: &Settings) -> Result<VerifiedRec
     *PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())? = None;
     let verified = VerifiedReceipt {
         session: pending.session, digest: auth.digest, initiator: pending.initiator, initiator_id,
-        hbbr_port: relay.port(), conn_type: pending.conn_type, peer_addr: auth.initiator_addr,
+        hbbr_port: relay.port(), relay_server: rr.relay_server.clone(), conn_type: pending.conn_type,
+        peer_addr: auth.initiator_addr,
     };
     *VERIFIED_RECEIPT.lock().map_err(|_| "receipt_state".to_owned())? = Some(verified.clone());
     Ok(verified)
@@ -118,20 +141,24 @@ pub(crate) fn verified_receipt(session: &[u8; 16]) -> Option<VerifiedReceipt> {
 
 /// Admissao D1 do receptor com o comprovante verificado. Deve rodar em tarefa propria: a
 /// admissao aguarda `ready` no HBBR e nao pode travar o loop de registro (serve_until).
-pub(crate) async fn admit_responder(binding: &Binding, identity: &DeviceIdentity, central_port: u16,
+pub(crate) async fn admit_responder(binding: &Binding, identity: &DeviceIdentity, endpoints: &Endpoints,
     verified: &VerifiedReceipt, conn_type: ConnType) -> Result<crate::drg_d1_windows::LabAdmission> {
-    crate::drg_d1_windows::join(binding, identity, verified.hbbr_port, central_port,
+    crate::drg_d1_windows::join(binding, identity, endpoints, &verified.relay_server, verified.hbbr_port,
         uuid::Uuid::from_bytes(verified.initiator), &verified.initiator_id,
         uuid::Uuid::from_bytes(verified.session), verified.digest, conn_type).await
 }
 
 /// Pasta de entrada do laboratorio: binding.bin (registro assinado), binding.sig (assinatura) e anchor.pub (ancora).
+#[cfg(feature = "drg-c1-lab")]
 const LAB_INPUT_DIR: &str = r"C:\ProgramData\DRGinfo\MEL023\lab";
+#[cfg(feature = "drg-c1-lab")]
 const LAB_HBBS_PORT: u16 = 32116;
+#[cfg(feature = "drg-c1-lab")]
 const LAB_CENTRAL_PORT: u16 = 32000;
 
 /// Somente futuro bootstrap confiavel do servico; nao expor ao IPC comum.
 /// Nenhum chamador operacional nesta etapa. Nenhuma chave privada recebida.
+#[cfg(feature = "drg-c1-lab")]
 #[allow(dead_code)]
 pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
     hbbs_host: std::net::IpAddr, hbbs_port: u16, central_port: u16) -> Result<()> {
@@ -142,7 +169,13 @@ pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
     let supplied=Binding::verify_record(&raw, &signature, &anchor, wall()?).map_err(str::to_owned)?;
     let (installed,_)=crate::drg_provisioning_windows::load_installed_binding_v2(&anchor,&Config::get_id()).map_err(str::to_owned)?;
     if supplied.digest()!=installed.digest() { return Err("binding_not_installed".into()); }
-    SETTINGS.set(Settings { anchor, hbbs_host, hbbs_port, central_port })
+    // D1 do laboratorio: HBBR e Central em loopback (comportamento homologado).
+    let endpoints = Endpoints {
+        hbbs: std::net::SocketAddr::new(hbbs_host, hbbs_port),
+        hbbr_host: std::net::Ipv4Addr::LOCALHOST.into(),
+        central: Central::Lab { host: hbbs_host, port: central_port },
+    };
+    SETTINGS.set(Settings { anchor, endpoints })
         .map_err(|_| "lab_settings_already_set".into())
 }
 
@@ -186,7 +219,7 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     if encoded.len() != 44 { return Err("c1_invalid_nonce_length".into()); }
     let nonce: [u8; 32] = crate::decode64(encoded).map_err(|_| "c1_invalid_nonce".to_owned())?
         .try_into().map_err(|_| "c1_invalid_nonce_length".to_owned())?;
-    let frame = request.authorize_v2_at(settings.hbbs_host, settings.central_port, nonce, identity, binding).await?;
+    let frame = request.authorize_v2_via(settings.endpoints.central, nonce, identity, binding).await?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(socket, &frame).await?;
     receive(socket).await
@@ -195,13 +228,13 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
 /// Pacote invalido ou falha de negociacao nao interrompe o registro: sao descartados e registrados em trace.
 /// Admissao D1 do receptor em tarefa propria. Ao obter `ready` do HBBR, entrega o stream ao motor
 /// (create_admitted_connection, handshake seguro obrigatorio). Falha nao derruba o registro C1.
-fn spawn_admission(server: crate::server::ServerPtr, anchor: [u8; 32], central_port: u16,
+fn spawn_admission(server: crate::server::ServerPtr, anchor: [u8; 32], endpoints: Endpoints,
     verified: VerifiedReceipt) {
     hbb_common::tokio::spawn(async move {
         let outcome: Result<()> = async move {
             let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
                 &anchor, &Config::get_id()).map_err(str::to_owned)?;
-            let admission = admit_responder(&binding, &identity, central_port, &verified,
+            let admission = admit_responder(&binding, &identity, &endpoints, &verified,
                 verified.conn_type).await?;
             // Sem controle de permissao previo: o acesso segue o login do motor, como no relay normal.
             let meta = crate::server::ConnectionMeta {
@@ -229,7 +262,7 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
         let Ok(msg) = RendezvousMessage::parse_from_bytes(&buf[..n]) else { continue; };
         if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
             match accept_receipt(rr, settings) {
-                Ok(verified) => spawn_admission(server.clone(), settings.anchor, settings.central_port, verified),
+                Ok(verified) => spawn_admission(server.clone(), settings.anchor, settings.endpoints, verified),
                 Err(e) => log::trace!("receipt not accepted: {e}"),
             }
             continue;
@@ -241,7 +274,7 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
             let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
                 &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
             crate::drg_c2_windows::serve_forwarded(&binding, &identity, &settings.anchor,
-                settings.hbbs_port, settings.central_port, msg).await
+                &settings.endpoints, msg).await
         };
         if let Err(e) = attended.await { log::trace!("c2 forward not served: {e}"); }
     }
@@ -251,9 +284,9 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
     let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
     // Socket local no mesmo escopo do destino: loopback em producao, interface livre no laboratorio.
-    let local = if settings.hbbs_host.is_loopback() { "127.0.0.1" } else { "0.0.0.0" };
+    let local = if settings.endpoints.hbbs.ip().is_loopback() { "127.0.0.1" } else { "0.0.0.0" };
     let socket = UdpSocket::bind((local, 0)).await.map_err(|_| "c1_bind".to_owned())?;
-    socket.connect((settings.hbbs_host, settings.hbbs_port)).await.map_err(|_| "c1_connect".to_owned())?;
+    socket.connect(settings.endpoints.hbbs).await.map_err(|_| "c1_connect".to_owned())?;
     let response = register(&socket, settings, &binding, &identity, Operation::RegisterPk).await?;
     match response.union {
         Some(rendezvous_message::Union::RegisterPkResponse(r))
@@ -271,6 +304,7 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
     }
 }
 
+#[cfg(feature = "drg-c1-lab")]
 /// Substitui o start_all legado somente na feature Windows de laboratorio.
 /// Nao abre listener direto, LAN, P2P ou relay. Falha encerra o registro.
 fn load_lab_inputs() -> Result<(Vec<u8>, [u8; 64], [u8; 32])> {
@@ -282,6 +316,7 @@ fn load_lab_inputs() -> Result<(Vec<u8>, [u8; 64], [u8; 32])> {
     Ok((raw, sig, anchor))
 }
 
+#[cfg(feature = "drg-c1-lab")]
 /// Bootstrap de laboratorio: instala o vinculo assinado e so depois configura o C1.
 pub(crate) fn bootstrap_lab() -> Result<()> {
     let (raw, sig, anchor) = load_lab_inputs()?;
@@ -291,6 +326,7 @@ pub(crate) fn bootstrap_lab() -> Result<()> {
     configure_lab(raw, sig, anchor, host, LAB_HBBS_PORT, LAB_CENTRAL_PORT)
 }
 
+#[cfg(feature = "drg-c1-lab")]
 /// Valida o host do HBBS de laboratorio: somente loopback ou a rede libvirt padrao 192.168.122.0/24.
 /// Qualquer outro endereco (publico, outra faixa privada, multicast, broadcast) e recusado.
 /// Excecao de homologacao MEL023 (aprovada): nao representa autorizacao de acesso.
@@ -301,12 +337,14 @@ pub(crate) fn check_lab_hbbs_host(raw: &str) -> Result<std::net::IpAddr> {
     Ok(std::net::IpAddr::V4(ip))
 }
 
+#[cfg(feature = "drg-c1-lab")]
 /// Le DRG_C1_LAB_HBBS_HOST. Sem a variavel, usa loopback (comportamento original).
 fn lab_hbbs_host() -> Result<std::net::IpAddr> {
     let raw = std::env::var("DRG_C1_LAB_HBBS_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
     check_lab_hbbs_host(&raw)
 }
 
+#[cfg(feature = "drg-c1-lab")]
 /// Modo de laboratorio: cria a identidade do cliente e grava a chave publica em identity.pub.
 /// Ativado so com DRG_C1_LAB_PROVISION=1. Exige LocalSystem (exigencia do armazenamento).
 /// Se a identidade ja existe, o modulo recusa e nada e sobrescrito.
@@ -320,6 +358,7 @@ fn lab_provision_identity() -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "drg-c1-lab")]
 pub(crate) async fn run(server: crate::server::ServerPtr) {
     if std::env::var("DRG_C1_LAB_PROVISION").as_deref() == Ok("1") {
         if let Err(code) = lab_provision_identity() { log::error!("DRGinfo C1: provisionamento de laboratorio: {}", code); }
@@ -340,7 +379,33 @@ pub(crate) async fn run(server: crate::server::ServerPtr) {
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
 
-#[cfg(test)]
+/// Producao: resolve o servidor oficial. Somente IPv4 (mesma familia do HBBS publicado).
+async fn production_endpoints() -> Result<Endpoints> {
+    let ip = hbb_common::tokio::net::lookup_host((PRODUCTION_HOST, PRODUCTION_HBBS_PORT)).await
+        .map_err(|_| "production_dns".to_owned())?
+        .find(|a| a.is_ipv4()).ok_or_else(|| "production_dns_ipv4".to_owned())?.ip();
+    Ok(Endpoints {
+        hbbs: std::net::SocketAddr::new(ip, PRODUCTION_HBBS_PORT),
+        hbbr_host: ip,
+        central: Central::Production,
+    })
+}
+
+/// Producao: registro C1 e atendimento C2/D1 com o vinculo ja verificado pela ancora oficial.
+/// Configura os destinos uma vez por processo; retorna Err quando o registro cai (o gate repete).
+pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u8; 32]) -> Result<()> {
+    if SETTINGS.get().is_none() {
+        let endpoints = production_endpoints().await?;
+        let _ = SETTINGS.set(Settings { anchor, endpoints });
+    }
+    let settings = SETTINGS.get().ok_or_else(|| "authorization settings not configured".to_owned())?;
+    if !settings.endpoints.is_production() || settings.anchor != anchor {
+        return Err("settings_not_production".into());
+    }
+    run_once(settings, server).await
+}
+
+#[cfg(all(test, feature = "drg-c1-lab"))]
 mod lab_tests {
     use super::*;
 

@@ -426,6 +426,13 @@ pub enum Data {
     FileTransferLog((String, String)),
     #[cfg(windows)]
     ControlledSessionCount(usize),
+    // DRGinfo: sessao de saida autorizada, executada pelo servico (drg_session_windows).
+    #[cfg(windows)]
+    DrgSessionRequest { peer: String, file_transfer: bool },
+    #[cfg(windows)]
+    DrgSessionReady { port: u16, token: Vec<u8>, signed_id_pk: Vec<u8> },
+    #[cfg(windows)]
+    DrgSessionDenied(String),
     CmErr(String),
     // CM-side file reading responses (Windows only)
     // These are sent from CM back to Connection when CM handles file reading
@@ -1213,6 +1220,11 @@ async fn handle(data: Data, stream: &mut Connection) {
                     .send(&Data::SwitchSidesUuid(uuid, id, action, Some(allowed)))
                     .await
             );
+        }
+        #[cfg(windows)]
+        Data::DrgSessionRequest { peer, file_transfer } => {
+            let reply = crate::drg_session_windows::serve(peer, file_transfer).await;
+            allow_err!(stream.send(&reply).await);
         }
         #[cfg(windows)]
         Data::ControlledSessionCount(_) => {
