@@ -1,13 +1,13 @@
 //! DRGinfo producao (Windows): codigo de associacao de uso unico, entregue ao servico.
-//! Entrada: `associacao.pendente`, gravada pelo instalador. O instalador aplica ACL SYSTEM ao arquivo
-//! antes de encerrar. Em repouso: blob DPAPI do LocalSystem em `associacao.dpapi`, ACL SYSTEM.
+//! Entrada: `associacao.pendente`, criada pelo instalador elevado em Program Files (diretorio sem escrita
+//! para usuarios comuns) ja com DACL protegida SYSTEM/Administradores. Em repouso: blob DPAPI do LocalSystem em `associacao.dpapi`, ACL SYSTEM.
 //! Ciclo: importar (texto -> blob; apaga a entrada) -> usar (ensure_operational) -> descartar (somente
 //! depois do subject persistido). Nunca registra o codigo, nunca o recebe por argumento de linha de comando.
 use crate::drg_identity_windows::{lock_private_dir, lock_private_file, open_local, seal_local};
 use std::io::ErrorKind;
 
 const DIR: &str = r"C:\ProgramData\DRGinfo\Acesso";
-const STAGED: &str = r"C:\ProgramData\DRGinfo\Acesso\associacao.pendente";
+const STAGED: &str = r"C:\Program Files\DRGinfo\Associacao\associacao.pendente";
 const BLOB: &str = r"C:\ProgramData\DRGinfo\Acesso\associacao.dpapi";
 const MIN_LEN: usize = 8;
 const MAX_LEN: usize = 128;
