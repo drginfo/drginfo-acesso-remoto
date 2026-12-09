@@ -133,6 +133,9 @@ jobs:
   generate-bridge:
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/bridge.yml
+    with:
+      # Padrao true (sem windows-x64-only) mantem o comportamento anterior. Com MEL023 vira false.
+      dedicated-flutter-3-44: ${{ !inputs.windows-x64-only }}
 
   build-RustDeskTempTopMostWindow:
     needs: [validate-update-metadata-keys]
@@ -140,15 +143,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job:
-          - {
-              target: windows-2022,
-              platform: x64,
-            }
-          - {
-              target: windows-11-arm,
-              platform: ARM64,
-            }
+        # windows-x64-only (MEL023): so a entrada x64. Sem a entrada (vazio ou false): conjunto completo.
+        job: ${{ fromJSON(inputs.windows-x64-only && '[{"target":"windows-2022","platform":"x64"}]' || '[{"target":"windows-2022","platform":"x64"},{"target":"windows-11-arm","platform":"ARM64"}]') }}
     with:
       upload-artifact: ${{ github.event_name == 'push' || inputs.upload-artifact }}
       target: ${{ matrix.job.target }}
@@ -159,8 +155,7 @@ jobs:
   build-for-windows-flutter:
     name: ${{ matrix.job.target }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
-    # Com windows-x64-only, o job so roda para a entrada x86_64 (aarch64 fica de fora).
-    if: ${{ !inputs.windows-x64-only || matrix.job.arch == 'x86_64' }}
+    # Sem if de nivel de job: a matriz abaixo define so x86_64 (ARM64 nao tem entrada aqui).
     runs-on: ${{ matrix.job.os }}
     strategy:
       fail-fast: false
