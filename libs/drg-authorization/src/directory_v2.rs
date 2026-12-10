@@ -362,11 +362,12 @@ mod tests {
     #[test]
     fn rejects_expired_or_future_record() {
         let raw = hex::decode(RECORD_HEX).unwrap();
-        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060 + crate::CLOCK_SKEW_SECS, requester(), TARGET).is_err());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060, requester(), TARGET).is_err());
         assert!(verify_record(&raw, &sig(), &anchor(), 1800000000 - crate::CLOCK_SKEW_SECS - 1, requester(), TARGET).is_err());
         // Relogio local atrasado ou adiantado dentro da tolerancia: aceito.
         assert!(verify_record(&raw, &sig(), &anchor(), 1800000000 - 1, requester(), TARGET).is_ok());
-        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060, requester(), TARGET).is_ok());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000000 - crate::CLOCK_SKEW_SECS, requester(), TARGET).is_ok());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000059, requester(), TARGET).is_ok());
     }
 
     #[test]
@@ -452,7 +453,7 @@ mod tests {
     fn rejects_subject_record_outside_window_or_other_uuid() {
         let raw = subject_record(2, &subject_ticket());
         let sig = sign_record(&raw);
-        assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000060 + crate::CLOCK_SKEW_SECS, requester(),
+        assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000060, requester(),
             subject_target(), &subject_ticket()).is_err());
         assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000030, requester(),
             Uuid::from_bytes([0x55; 16]), &subject_ticket()).is_err());

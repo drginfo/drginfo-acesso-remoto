@@ -162,10 +162,10 @@ mod tests {
         let(c,k,a,b)=fixture();
         let g=grant_bytes(&c,&k,10,30,a,Some(b)).unwrap();
         assert!(parse_grant(&g,&c,&k,b,20).is_err());
-        assert!(parse_grant(&g,&c,&k,a,30 + crate::CLOCK_SKEW_SECS).is_err());
+        assert!(parse_grant(&g,&c,&k,a,30).is_err());
         let future=grant_bytes(&c,&k,1000,1020,a,Some(b)).unwrap();
         assert!(parse_grant(&future,&c,&k,a,1000 - crate::CLOCK_SKEW_SECS - 1).is_err());
-        assert!(parse_grant(&future,&c,&k,a,999).is_ok());
+        assert!(parse_grant(&future,&c,&k,a,1000 - crate::CLOCK_SKEW_SECS).is_ok());
         assert!(parse_grant(&g[..g.len()-1],&c,&k,a,20).is_err());
         assert!(grant_bytes(&c,&k,10,41,a,Some(b)).is_err());
         assert!(grant_bytes(&c,&k,10,30,a,None).is_err());

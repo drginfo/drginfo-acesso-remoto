@@ -49,8 +49,8 @@ pub fn verify_receipt(receipt: &[u8], rs_pk: &[u8; 32], exp: &ReceiptExpectation
         return Err("receipt_binding".into());
     }
     let expiry = u64::from_be_bytes(receipt[74..82].try_into().map_err(|_| "receipt_format")?);
-    if expiry.saturating_add(crate::CLOCK_SKEW_SECS) <= exp.now
-        || expiry > exp.now.saturating_add(MAX_VALIDITY_SECS + crate::CLOCK_SKEW_SECS) {
+    // Expiracao estrita; o limite de duracao tolera relogio local atrasado ate CLOCK_SKEW_SECS.
+    if expiry <= exp.now || expiry > exp.now.saturating_add(MAX_VALIDITY_SECS + crate::CLOCK_SKEW_SECS) {
         return Err("receipt_expired".into());
     }
     let sig: [u8; 64] = receipt[BODY_LEN..].try_into().map_err(|_| "receipt_format")?;
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn rejects_expired_and_overlong_validity() {
         let kp = keypair(9);
-        let expired = receipt(&kp, PORT, NOW - crate::CLOCK_SKEW_SECS);
+        let expired = receipt(&kp, PORT, NOW);
         assert_eq!(verify_receipt(&expired, &pk(&kp), &exp()).unwrap_err(), "receipt_expired");
         let overlong = receipt(&kp, PORT, NOW + MAX_VALIDITY_SECS + crate::CLOCK_SKEW_SECS + 1);
         assert_eq!(verify_receipt(&overlong, &pk(&kp), &exp()).unwrap_err(), "receipt_expired");

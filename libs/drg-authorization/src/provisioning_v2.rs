@@ -90,7 +90,7 @@ mod tests {
         assert!(b.require_current(7, b.digest(), true, now).is_err());
         assert!(b.require_current(7, &[0;32], false, now).is_err());
         assert!(BindingV2::verify_record(&raw, &sig, &anchor, now-crate::CLOCK_SKEW_SECS-1).is_err());
-        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now+86400+crate::CLOCK_SKEW_SECS).is_err());
+        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now+86400).is_err());
         assert!(BindingV2::verify_record(&raw, &sig, &[3;32], now).is_err());
         let mut tampered = raw.clone(); tampered.push(b' ');
         assert!(BindingV2::verify_record(&tampered, &sig, &anchor, now).is_err());

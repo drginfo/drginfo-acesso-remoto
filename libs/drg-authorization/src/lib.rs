@@ -18,15 +18,16 @@ const PROOF_DOMAIN: &[u8] =
 
 const MAX_RESPONSE: usize = 4096;
 
-/// Tolerancia do relogio local ao conferir validade de artefatos emitidos pela Central, HBBS ou
-/// HBBR (concessoes, registros de diretorio, comprovantes e vinculo). Os servidores, sincronizados
-/// entre si, continuam aplicando a validade exata; aqui so se evita recusar por relogio do Windows
-/// atrasado ou adiantado. Assinaturas, nonces e vinculos permanecem obrigatorios.
-pub const CLOCK_SKEW_SECS: u64 = 300;
+/// Tolerancia do relogio local SOMENTE para o inicio da validade de artefatos emitidos pela Central,
+/// HBBS ou HBBR (concessoes, diretorio, comprovantes e vinculo): o servidor marca not_before com o
+/// proprio relogio, e o Windows levemente atrasado (inclusive por fracao de segundo, pelo truncamento
+/// em segundos) recusaria um artefato recem-emitido. A expiracao continua estrita no cliente, e os
+/// servidores aplicam a validade exata; assinaturas, nonces de uso unico e vinculos inalterados.
+pub const CLOCK_SKEW_SECS: u64 = 5;
 
-/// Janela [not_before, expires) ampliada pela tolerancia de relogio do cliente.
+/// Inicio com tolerancia de CLOCK_SKEW_SECS; expiracao estrita.
 pub fn current_with_skew(not_before: u64, expires: u64, now: u64) -> bool {
-    not_before <= now.saturating_add(CLOCK_SKEW_SECS) && now < expires.saturating_add(CLOCK_SKEW_SECS)
+    not_before <= now.saturating_add(CLOCK_SKEW_SECS) && now < expires
 }
 const MAX_GRANT_TTL: u64 = 30;
 
