@@ -179,20 +179,13 @@ pub(crate) fn configure_lab(raw: Vec<u8>, signature: [u8; 64], anchor: [u8; 32],
         .map_err(|_| "lab_settings_already_set".into())
 }
 
-async fn receive(socket: &UdpSocket) -> Result<RendezvousMessage> {
-    let mut buf = [0u8; 4097];
-    let n = timeout(Duration::from_secs(5), socket.recv(&mut buf)).await
-        .map_err(|_| "c1_timeout".to_owned())?.map_err(|_| "c1_receive".to_owned())?;
-    if n == 0 || n > 4096 { return Err("c1_invalid_size".into()); }
-    RendezvousMessage::parse_from_bytes(&buf[..n]).map_err(|_| "c1_invalid_protobuf".into())
-}
 async fn send(socket: &UdpSocket, frame: &[u8]) -> Result<()> {
     let n = timeout(Duration::from_secs(5), socket.send(frame)).await
         .map_err(|_| "c1_send_timeout".to_owned())?.map_err(|_| "c1_send".to_owned())?;
     if n != frame.len() { return Err("c1_partial_send".into()); }
     Ok(())
 }
-async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
+async fn register(socket: &UdpSocket, settings: &Settings, server: &crate::server::ServerPtr, binding: &Binding,
     identity: &DeviceIdentity, operation: Operation) -> Result<RendezvousMessage> {
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     let mut msg = RendezvousMessage::new();
@@ -210,7 +203,7 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     let payload = msg.write_to_bytes().map_err(|_| "c1_encode".to_owned())?;
     let request = Registration::new(binding.hbbs_audience(), binding.subject(), operation, payload)?;
     send(socket, &request.challenge_frame_v2()?).await?;
-    let response = receive(socket).await?;
+    let response = receive_reply(socket, server).await?;
     let token = match response.union {
         Some(rendezvous_message::Union::Hc(hc)) => hc.token,
         _ => return Err("c1_expected_challenge".into()),
@@ -222,7 +215,43 @@ async fn register(socket: &UdpSocket, settings: &Settings, binding: &Binding,
     let frame = request.authorize_v2_via(settings.endpoints.central, nonce, identity, binding).await?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(socket, &frame).await?;
-    receive(socket).await
+    receive_reply(socket, server).await
+}
+
+/// Resposta do HBBS ao registro. Encaminhamento DRG24C2F ou comprovante de sessao que chegue no mesmo
+/// socket enquanto o registro aguarda e atendido como em serve_until, em tarefa propria, em vez de ser
+/// confundido com a resposta (o que derrubaria o registro e perderia a sessao).
+async fn receive_reply(socket: &UdpSocket, server: &crate::server::ServerPtr) -> Result<RendezvousMessage> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut buf = [0u8; 4097];
+        let n = timeout_at(deadline, socket.recv(&mut buf)).await
+            .map_err(|_| "c1_timeout".to_owned())?.map_err(|_| "c1_receive".to_owned())?;
+        if n == 0 || n > 4096 { return Err("c1_invalid_size".into()); }
+        let msg = RendezvousMessage::parse_from_bytes(&buf[..n]).map_err(|_| "c1_invalid_protobuf".to_owned())?;
+        let forwarded = matches!(&msg.union,
+            Some(rendezvous_message::Union::Hc(hc)) if hc.token.starts_with("DRG24C2F:"));
+        let receipt = matches!(&msg.union, Some(rendezvous_message::Union::RelayResponse(_)));
+        if !forwarded && !receipt { return Ok(msg); }
+        let server = server.clone();
+        hbb_common::tokio::spawn(async move {
+            let Some(settings) = SETTINGS.get() else { return; };
+            if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
+                match accept_receipt(rr, settings) {
+                    Ok(verified) => spawn_admission(server, settings.anchor, settings.endpoints, verified),
+                    Err(e) => log::trace!("receipt not accepted: {e}"),
+                }
+                return;
+            }
+            let attended = async {
+                let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+                    &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+                crate::drg_c2_windows::serve_forwarded(&binding, &identity, &settings.anchor,
+                    &settings.endpoints, msg).await
+            };
+            if let Err(e) = attended.await { log::trace!("c2 forward not served: {e}"); }
+        });
+    }
 }
 /// Ate o prazo da proxima renovacao, atende encaminhamentos DRG24C2F que chegam no socket registrado.
 /// Pacote invalido ou falha de negociacao nao interrompe o registro: sao descartados e registrados em trace.
@@ -287,7 +316,7 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
     let local = if settings.endpoints.hbbs.ip().is_loopback() { "127.0.0.1" } else { "0.0.0.0" };
     let socket = UdpSocket::bind((local, 0)).await.map_err(|_| "c1_bind".to_owned())?;
     socket.connect(settings.endpoints.hbbs).await.map_err(|_| "c1_connect".to_owned())?;
-    let response = register(&socket, settings, &binding, &identity, Operation::RegisterPk).await?;
+    let response = register(&socket, settings, server, &binding, &identity, Operation::RegisterPk).await?;
     match response.union {
         Some(rendezvous_message::Union::RegisterPkResponse(r))
             if r.result.enum_value() == Ok(register_pk_response::Result::OK) => (),
@@ -301,7 +330,7 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
             continue;
         }
         let started = Instant::now();
-        let response = register(&socket, settings, &binding, &identity, Operation::RegisterPeer).await?;
+        let response = register(&socket, settings, server, &binding, &identity, Operation::RegisterPeer).await?;
         match response.union {
             Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
             _ => return Err("c1_register_peer_denied".into()),

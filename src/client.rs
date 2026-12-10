@@ -5326,7 +5326,9 @@ lazy_static::lazy_static! {
 /// * `text` - The text of the message.
 #[inline]
 pub fn check_if_retry(msgtype: &str, title: &str, text: &str, retry_for_relay: bool) -> bool {
-    msgtype == "error"
+    // Sessao DRGinfo: cada tentativa consome aprovacao de uso unico; repetir so produz recusas.
+    !text.starts_with("DRGinfo:")
+        && msgtype == "error"
         && title == "Connection Error"
         && ((text.contains("10054") || text.contains("104")) && retry_for_relay
             || (!text.to_lowercase().contains("offline")
@@ -5355,6 +5357,16 @@ mod retry_tests {
             "error",
             "Connection Error",
             "Incoming only mode",
+            false,
+        ));
+    }
+
+    #[test]
+    fn drginfo_session_denial_is_not_retryable() {
+        assert!(!check_if_retry(
+            "error",
+            "Connection Error",
+            "DRGinfo: acesso remoto nao autorizado (authorization_denied)",
             false,
         ));
     }

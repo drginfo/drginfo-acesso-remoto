@@ -11,6 +11,8 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: usize = 4096;
 const WAIT: Duration = Duration::from_secs(5);
+// Resposta final: o HBBS aguarda o receptor ate 20 s (WAIT_MS); o receptor consulta a Central duas vezes.
+const REPLY_WAIT: Duration = Duration::from_secs(15);
 
 fn decode_token(msg: RendezvousMessage, prefix: &str) -> Result<Vec<u8>> {
     let token = match msg.union {
@@ -22,7 +24,10 @@ fn decode_token(msg: RendezvousMessage, prefix: &str) -> Result<Vec<u8>> {
     crate::decode64(encoded).map_err(|_| "c2_invalid_base64".to_owned())
 }
 async fn read(stream: &mut Stream) -> Result<RendezvousMessage> {
-    let bytes = timeout(WAIT, stream.next()).await.map_err(|_| "c2_timeout".to_owned())?
+    read_within(stream, WAIT).await
+}
+async fn read_within(stream: &mut Stream, wait: Duration) -> Result<RendezvousMessage> {
+    let bytes = timeout(wait, stream.next()).await.map_err(|_| "c2_timeout".to_owned())?
         .ok_or("c2_closed")?.map_err(|_| "c2_receive".to_owned())?;
     if bytes.is_empty() || bytes.len() > LIMIT { return Err("c2_invalid_size".into()); }
     RendezvousMessage::parse_from_bytes(&bytes).map_err(|_| "c2_invalid_protobuf".into())
@@ -64,7 +69,7 @@ async fn exchange(binding: &Binding, identity: &DeviceIdentity, ep: &Endpoints,
     }
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(&mut stream, frame).await?;
-    read(&mut stream).await
+    read_within(&mut stream, REPLY_WAIT).await
 }
 
 /// Preparar solicitacao. O UUID e a referencia do alvo vem do registro de diretorio assinado
