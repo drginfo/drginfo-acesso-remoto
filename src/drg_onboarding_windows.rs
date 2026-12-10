@@ -60,3 +60,16 @@ pub(crate) fn ensure_operational(rustdesk_id: &str, code: Option<&str>) -> Resul
     enrol(&identity, &subject_text, rustdesk_id)?;
     load_binding_v2(&ANCHOR, rustdesk_id).map(|_| ())
 }
+
+/// Renovacao do vinculo vigente antes do vencimento (24 h). Mesmo enrolamento com desafio de uso
+/// unico e prova de posse; a Central so renova vinculo ainda vigente, autorizado e nao revogado.
+/// Falha nao interrompe o vinculo atual: nova tentativa no proximo ciclo.
+pub(crate) fn renew_binding(rustdesk_id: &str) -> Result<(), &'static str> {
+    let identity = load_existing()?.ok_or("identity_store_unavailable")?;
+    let record = decode_association_record(&read_association()?.ok_or("association_missing")?)?;
+    if record.public != identity.public_key() { return Err("association_key_mismatch"); }
+    if record.rid != rustdesk_id { return Err("association_rustdesk_id_mismatch"); }
+    let subject_text = format_uuid(record.subject.as_ref().ok_or("association_missing")?);
+    enrol(&identity, &subject_text, rustdesk_id)?;
+    load_binding_v2(&ANCHOR, rustdesk_id).map(|_| ())
+}

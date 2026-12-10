@@ -50,7 +50,7 @@ impl BindingV2 {
         b.check_time(now)?; Ok(b)
     }
     pub fn check_time(&self, now: u64) -> Result<()> {
-        if now < self.not_before || now >= self.expires { return Err("binding_not_current"); }
+        if !crate::current_with_skew(self.not_before, self.expires, now) { return Err("binding_not_current"); }
         Ok(())
     }
     pub fn check_local(&self, identity: &DeviceIdentity, current_id: &str, now: u64) -> Result<()> {
@@ -63,6 +63,7 @@ impl BindingV2 {
     pub fn hbbs_audience(&self) -> Uuid { self.hbbs }
     pub fn hbbr_audience(&self) -> Uuid { self.hbbr }
     pub fn generation(&self) -> u64 { self.generation }
+    pub fn expires(&self) -> u64 { self.expires }
     pub fn device_key(&self) -> &[u8;32] { &self.device_key }
     pub fn grant_issuer(&self) -> &[u8;32] { &self.issuer }
     pub fn digest(&self) -> &[u8;32] { &self.digest }
@@ -88,8 +89,8 @@ mod tests {
         assert!(b.require_current(8, b.digest(), false, now).is_err());
         assert!(b.require_current(7, b.digest(), true, now).is_err());
         assert!(b.require_current(7, &[0;32], false, now).is_err());
-        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now-1).is_err());
-        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now+86400).is_err());
+        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now-crate::CLOCK_SKEW_SECS-1).is_err());
+        assert!(BindingV2::verify_record(&raw, &sig, &anchor, now+86400+crate::CLOCK_SKEW_SECS).is_err());
         assert!(BindingV2::verify_record(&raw, &sig, &[3;32], now).is_err());
         let mut tampered = raw.clone(); tampered.push(b' ');
         assert!(BindingV2::verify_record(&tampered, &sig, &anchor, now).is_err());

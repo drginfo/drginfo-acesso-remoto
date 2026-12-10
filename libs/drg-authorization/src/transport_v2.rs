@@ -105,7 +105,7 @@ mod tests {
         let g=authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),binding,20,(10,30)).unwrap();
         assert!(verify(&device.public_key(),&wire::proof_bytes(&raw).unwrap(),&g.device_signature));
         assert!(authenticate(raw.clone(),sig,&c,&device,&other.public_key(),binding,20,(10,30)).is_err());
-        assert!(authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),binding,30,(10,30)).is_err());
+        assert!(authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),binding,30+crate::CLOCK_SKEW_SECS,(10,30)).is_err());
         assert!(authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),BindingRef::new(2,[2;32]).unwrap(),20,(10,30)).is_err());
         assert!(authenticate(raw.clone(),sig,&c,&device,&issuer.public_key(),binding,20,(10,29)).is_err());
         let mut bad=raw; *bad.last_mut().unwrap()^=1;

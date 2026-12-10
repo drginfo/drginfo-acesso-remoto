@@ -109,7 +109,7 @@ pub fn verify_record(raw: &[u8], signature: &[u8; 64], anchor: &[u8; 32], now: u
     if r.version != 1 || uuid(&r.requester)? != requester || r.target_id != target_id {
         return Err("directory_mismatch".into());
     }
-    if r.expires <= r.not_before || r.expires - r.not_before > MAX_TTL || !(r.not_before <= now && now < r.expires) {
+    if r.expires <= r.not_before || r.expires - r.not_before > MAX_TTL || !crate::current_with_skew(r.not_before, r.expires, now) {
         return Err("directory_not_current".into());
     }
     let target_subject = uuid(&r.target_subject)?;
@@ -196,7 +196,7 @@ pub fn verify_subject_record(raw: &[u8], signature: &[u8; 64], anchor: &[u8; 32]
         || r.ticket != hex::encode(ticket) || r.target_id.is_empty() {
         return Err("directory_mismatch".into());
     }
-    if r.expires <= r.not_before || r.expires - r.not_before > MAX_TTL || !(r.not_before <= now && now < r.expires) {
+    if r.expires <= r.not_before || r.expires - r.not_before > MAX_TTL || !crate::current_with_skew(r.not_before, r.expires, now) {
         return Err("directory_not_current".into());
     }
     if target_subject == requester {
@@ -362,8 +362,11 @@ mod tests {
     #[test]
     fn rejects_expired_or_future_record() {
         let raw = hex::decode(RECORD_HEX).unwrap();
-        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060, requester(), TARGET).is_err());
-        assert!(verify_record(&raw, &sig(), &anchor(), 1799999999, requester(), TARGET).is_err());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060 + crate::CLOCK_SKEW_SECS, requester(), TARGET).is_err());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000000 - crate::CLOCK_SKEW_SECS - 1, requester(), TARGET).is_err());
+        // Relogio local atrasado ou adiantado dentro da tolerancia: aceito.
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000000 - 1, requester(), TARGET).is_ok());
+        assert!(verify_record(&raw, &sig(), &anchor(), 1800000060, requester(), TARGET).is_ok());
     }
 
     #[test]
@@ -449,7 +452,7 @@ mod tests {
     fn rejects_subject_record_outside_window_or_other_uuid() {
         let raw = subject_record(2, &subject_ticket());
         let sig = sign_record(&raw);
-        assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000060, requester(),
+        assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000060 + crate::CLOCK_SKEW_SECS, requester(),
             subject_target(), &subject_ticket()).is_err());
         assert!(verify_subject_record(&raw, &sig, &subject_anchor(), 1800000030, requester(),
             Uuid::from_bytes([0x55; 16]), &subject_ticket()).is_err());

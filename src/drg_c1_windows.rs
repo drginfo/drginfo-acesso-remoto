@@ -293,13 +293,22 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
             if r.result.enum_value() == Ok(register_pk_response::Result::OK) => (),
         _ => return Err("c1_register_pk_denied".into()),
     }
+    let mut renewal_attempt: Option<Instant> = None;
     loop {
         let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(&settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+        // Vinculo renovado: recarrega antes do registro (a Central ja exige a nova geracao).
+        if settings.endpoints.is_production() && renew_if_due(binding.expires(), &mut renewal_attempt).await {
+            continue;
+        }
+        let started = Instant::now();
         let response = register(&socket, settings, &binding, &identity, Operation::RegisterPeer).await?;
         match response.union {
             Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
             _ => return Err("c1_register_peer_denied".into()),
         }
+        // Estado lido pela interface (IPC OnlineStatus): registro confirmado = pronto.
+        Config::update_latency(&format!("{PRODUCTION_HOST}:{PRODUCTION_HBBS_PORT}"),
+            (started.elapsed().as_millis() as i64).max(1));
         serve_until(&socket, settings, server, Instant::now() + Duration::from_millis((REG_INTERVAL as u64).max(3000))).await;
     }
 }
@@ -402,7 +411,29 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
     if !settings.endpoints.is_production() || settings.anchor != anchor {
         return Err("settings_not_production".into());
     }
-    run_once(settings, server).await
+    let result = run_once(settings, server).await;
+    // Registro interrompido: a interface volta a "Conectando".
+    Config::reset_online();
+    result
+}
+
+/// Renovar o vinculo quando faltar menos que este prazo para o vencimento (a Central renova a partir de 12 h).
+const RENEW_BEFORE_SECS: u64 = 6 * 3600;
+/// Intervalo minimo entre tentativas de renovacao (Central indisponivel nao gera trafego continuo).
+const RENEW_RETRY: Duration = Duration::from_secs(300);
+
+async fn renew_if_due(expires: u64, last: &mut Option<Instant>) -> bool {
+    let Ok(now) = wall() else { return false; };
+    if expires.saturating_sub(now) > RENEW_BEFORE_SECS || last.is_some_and(|t| t.elapsed() < RENEW_RETRY) {
+        return false;
+    }
+    *last = Some(Instant::now());
+    let rid = Config::get_id();
+    match hbb_common::tokio::task::spawn_blocking(move || crate::drg_onboarding_windows::renew_binding(&rid)).await {
+        Ok(Ok(())) => { log::info!("DRGinfo producao: vinculo renovado."); true }
+        Ok(Err(code)) => { log::warn!("DRGinfo producao: renovacao do vinculo recusada ({code}); vinculo atual mantido."); false }
+        Err(_) => { log::warn!("DRGinfo producao: renovacao do vinculo interrompida; vinculo atual mantido."); false }
+    }
 }
 
 #[cfg(all(test, feature = "drg-c1-lab"))]
