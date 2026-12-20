@@ -202,8 +202,8 @@ async fn register(socket: &UdpSocket, settings: &Settings, server: &crate::serve
     }
     let payload = msg.write_to_bytes().map_err(|_| "c1_encode".to_owned())?;
     let request = Registration::new(binding.hbbs_audience(), binding.subject(), operation, payload)?;
-    send(socket, &request.challenge_frame_v2()?).await?;
-    let response = receive_reply(socket, server).await?;
+    let challenge_frame = request.challenge_frame_v2()?;
+    let response = challenge(socket, server, &challenge_frame).await?;
     let token = match response.union {
         Some(rendezvous_message::Union::Hc(hc)) => hc.token,
         _ => return Err("c1_expected_challenge".into()),
@@ -215,14 +215,32 @@ async fn register(socket: &UdpSocket, settings: &Settings, server: &crate::serve
     let frame = request.authorize_v2_via(settings.endpoints.central, nonce, identity, binding).await?;
     binding.check_local(identity, &Config::get_id(), wall()?).map_err(str::to_owned)?;
     send(socket, &frame).await?;
-    receive_reply(socket, server).await
+    receive_reply(socket, server, C1_REPLY_WAIT, true).await
+}
+
+const C1_CHALLENGE_ATTEMPTS: u32 = 3;
+const C1_CHALLENGE_WAIT: Duration = Duration::from_secs(2);
+const C1_REPLY_WAIT: Duration = Duration::from_secs(5);
+
+/// Pedido de desafio com retransmissao: reenvia os mesmos bytes quando a resposta se perde.
+/// O HBBS emite um nonce por desafio e so consome o nonce usado; desafios duplicados continuam validos.
+async fn challenge(socket: &UdpSocket, server: &crate::server::ServerPtr, frame: &[u8]) -> Result<RendezvousMessage> {
+    for attempt in 1..=C1_CHALLENGE_ATTEMPTS {
+        send(socket, frame).await?;
+        match receive_reply(socket, server, C1_CHALLENGE_WAIT, false).await {
+            Err(e) if e == "c1_timeout" && attempt < C1_CHALLENGE_ATTEMPTS => continue,
+            other => return other,
+        }
+    }
+    Err("c1_timeout".into())
 }
 
 /// Resposta do HBBS ao registro. Encaminhamento DRG24C2F ou comprovante de sessao que chegue no mesmo
 /// socket enquanto o registro aguarda e atendido como em serve_until, em tarefa propria, em vez de ser
 /// confundido com a resposta (o que derrubaria o registro e perderia a sessao).
-async fn receive_reply(socket: &UdpSocket, server: &crate::server::ServerPtr) -> Result<RendezvousMessage> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+async fn receive_reply(socket: &UdpSocket, server: &crate::server::ServerPtr, wait: Duration,
+    skip_challenge: bool) -> Result<RendezvousMessage> {
+    let deadline = Instant::now() + wait;
     loop {
         let mut buf = [0u8; 4097];
         let n = timeout_at(deadline, socket.recv(&mut buf)).await
@@ -232,7 +250,10 @@ async fn receive_reply(socket: &UdpSocket, server: &crate::server::ServerPtr) ->
         let forwarded = matches!(&msg.union,
             Some(rendezvous_message::Union::Hc(hc)) if hc.token.starts_with("DRG24C2F:"));
         let receipt = matches!(&msg.union, Some(rendezvous_message::Union::RelayResponse(_)));
-        if !forwarded && !receipt { return Ok(msg); }
+        if !forwarded && !receipt {
+            if skip_challenge && matches!(&msg.union, Some(rendezvous_message::Union::Hc(_))) { continue; }
+            return Ok(msg);
+        }
         let server = server.clone();
         hbb_common::tokio::spawn(async move {
             let Some(settings) = SETTINGS.get() else { return; };

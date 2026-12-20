@@ -59,6 +59,7 @@ pub(crate) async fn join(binding: &Binding, identity: &DeviceIdentity,
     let request = RelayJoin::new(binding.hbbr_audience(), binding.subject(), target, session, payload)?;
     let tcp = timeout(WAIT, TcpStream::connect((ep.hbbr_host, hbbr_port))).await
         .map_err(|_| "d1_connect_timeout".to_owned())?.map_err(|_| "d1_connect".to_owned())?;
+    tcp.set_nodelay(true).ok();
     let addr = tcp.local_addr().map_err(|_| "d1_local_addr".to_owned())?;
     let mut stream = Stream::from(tcp, addr);
     send(&mut stream, request.challenge_frame_v2()?).await?;

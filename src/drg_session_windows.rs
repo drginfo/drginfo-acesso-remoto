@@ -75,6 +75,7 @@ async fn bridge(listener: TcpListener, token: [u8; 32], mut remote: Stream) {
     drop(listener);
     let Ok(Ok((tcp, addr))) = accepted else { return; };
     if !addr.ip().is_loopback() { return; }
+    tcp.set_nodelay(true).ok();
     let mut local = Stream::from(tcp, addr);
     let first = timeout(TOKEN_WAIT, local.next()).await;
     let Ok(Some(Ok(first))) = first else { return; };
@@ -108,6 +109,7 @@ pub(crate) async fn open(peer: &str, file_transfer: bool) -> ResultType<(Stream,
     match conn.next_timeout(SESSION_WAIT_MS).await? {
         Some(Data::DrgSessionReady { port, token, signed_id_pk }) => {
             let tcp = timeout(ACCEPT_WAIT, TcpStream::connect(("127.0.0.1", port))).await??;
+            tcp.set_nodelay(true).ok();
             let addr = tcp.local_addr()?;
             let mut stream = Stream::from(tcp, addr);
             stream.send_bytes(token.into()).await?;
