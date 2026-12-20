@@ -155,7 +155,7 @@ pub(crate) async fn lan_address(binding: &Binding, identity: &DeviceIdentity, an
     });
     let reply = initiate(binding, identity, anchor, ep, target_id, msg).await?.reply;
     let p = match reply.union {
-        Some(rendezvous_message::Union::PunchHoleResponse(p)) if p.is_local => p,
+        Some(rendezvous_message::Union::PunchHoleResponse(p)) if p.is_local() => p,
         _ => return Ok(None),
     };
     let addr = AddrMangle::decode(&p.socket_addr);

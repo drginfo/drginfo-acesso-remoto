@@ -260,7 +260,7 @@ async fn receive_reply(socket: &UdpSocket, server: &crate::server::ServerPtr, wa
             let Some(settings) = SETTINGS.get() else { return; };
             if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
                 match accept_receipt(rr, settings) {
-                    Ok(verified) => spawn_admission(server, settings.anchor, settings.endpoints, verified),
+                    Ok(verified) => hold_admission(server, settings.anchor, settings.endpoints, verified),
                     Err(e) => log::trace!("receipt not accepted: {e}"),
                 }
                 return;
@@ -313,7 +313,7 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
         let Ok(msg) = RendezvousMessage::parse_from_bytes(&buf[..n]) else { continue; };
         if let Some(rendezvous_message::Union::RelayResponse(rr)) = &msg.union {
             match accept_receipt(rr, settings) {
-                Ok(verified) => spawn_admission(server.clone(), settings.anchor, settings.endpoints, verified),
+                Ok(verified) => hold_admission(server.clone(), settings.anchor, settings.endpoints, verified),
                 Err(e) => log::trace!("receipt not accepted: {e}"),
             }
             continue;
@@ -453,8 +453,9 @@ const DIRECT_WAIT: Duration = Duration::from_secs(5);
 const DIRECT_MAX_INFLIGHT: usize = 16;
 static DIRECT_READY: AtomicBool = AtomicBool::new(false);
 static DIRECT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
-/// Sessao ja admitida pela via direta: o comprovante de uso unico nao e aceito de novo.
-static DIRECT_USED: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+/// Comprovante verificado aguardando a conexao direta (DIRECT_HOLD). Consumido uma unica vez.
+static HELD: Mutex<Option<VerifiedReceipt>> = Mutex::new(None);
+const DIRECT_HOLD: Duration = Duration::from_secs(2);
 
 /// Endereco anunciado ao iniciador no LocalAddr. Sem escuta, anuncia loopback, que o iniciador
 /// recusa como rede local: a sessao segue pelo HBBR sem esperar o prazo do HBBS.
@@ -506,39 +507,49 @@ async fn admit_direct(server: crate::server::ServerPtr, tcp: TcpStream, addr: So
         Some(rendezvous_message::Union::RelayResponse(rr)) => rr,
         _ => return Err("p2p_not_receipt".into()),
     };
-    let settings = SETTINGS.get().ok_or("p2p_settings")?;
-    let pending = (*PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())?).ok_or("p2p_no_request")?;
+    let held = (*HELD.lock().map_err(|_| "receipt_state".to_owned())?).clone().ok_or("p2p_no_receipt")?;
     let session = uuid::Uuid::parse_str(&rr.uuid).map_err(|_| "p2p_session".to_owned())?;
-    if *session.as_bytes() != pending.session { return Err("p2p_session_mismatch".into()); }
+    if *session.as_bytes() != held.session { return Err("p2p_session_mismatch".into()); }
+    let settings = SETTINGS.get().ok_or("p2p_settings")?;
     let (binding, _identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
     let rs_pk = crate::common::get_rs_pk(&Config::get_option("key"))
         .ok_or_else(|| "rs_pk_unavailable".to_owned())?.0;
-    let relay: SocketAddr = rr.relay_server.parse().map_err(|_| "p2p_relay".to_owned())?;
-    if settings.endpoints.is_production() && relay.port() != PRODUCTION_HBBR_PORT {
-        return Err("p2p_relay_port".into());
-    }
     let exp = crate::drg_authorization::relay_receipt::ReceiptExpectation {
         audience: binding.hbbr_audience(), session,
-        first: uuid::Uuid::from_bytes(pending.initiator), second: binding.subject(),
-        port: relay.port(), now: wall()?,
+        first: uuid::Uuid::from_bytes(held.initiator), second: binding.subject(),
+        port: held.hbbr_port, now: wall()?,
     };
     let auth = crate::drg_d1_windows::digest_from_relay_response(&rr, &rs_pk, &exp).map_err(|e| e.to_string())?;
-    let initiator_id = rr.id().to_owned();
-    if initiator_id.is_empty()
-        || crate::drg_authorization::relay_receipt::initiator_id_digest(&initiator_id) != auth.initiator_id_digest {
-        return Err("p2p_initiator_id".into());
-    }
+    if auth.digest != held.digest { return Err("p2p_receipt_mismatch".into()); }
     {
-        let mut used = DIRECT_USED.lock().map_err(|_| "receipt_state".to_owned())?;
-        if *used == Some(pending.session) { return Err("p2p_receipt_reused".into()); }
-        *used = Some(pending.session);
+        let mut slot = HELD.lock().map_err(|_| "receipt_state".to_owned())?;
+        if slot.as_ref().map(|v| v.session) != Some(held.session) { return Err("p2p_receipt_consumed".into()); }
+        *slot = None;
     }
     stream.send_bytes(vec![1u8].into()).await.map_err(|_| "p2p_ack".to_owned())?;
     let meta = crate::server::ConnectionMeta {
-        control_permissions: None, controlled_context: None, expected_peer_id: Some(initiator_id),
+        control_permissions: None, controlled_context: None, expected_peer_id: Some(held.initiator_id),
     };
     crate::server::create_admitted_connection(server, stream, addr, meta).await.map_err(|e| e.to_string())
+}
+
+/// Com a escuta ativa, o comprovante espera DIRECT_HOLD pela conexao direta antes do HBBR.
+fn hold_admission(server: crate::server::ServerPtr, anchor: [u8; 32], endpoints: Endpoints,
+    verified: VerifiedReceipt) {
+    if !DIRECT_READY.load(Ordering::SeqCst) {
+        spawn_admission(server, anchor, endpoints, verified);
+        return;
+    }
+    let session = verified.session;
+    if let Ok(mut slot) = HELD.lock() { *slot = Some(verified); }
+    hbb_common::tokio::spawn(async move {
+        tokio::time::sleep(DIRECT_HOLD).await;
+        let taken = HELD.lock().ok().and_then(|mut slot| {
+            if slot.as_ref().map(|v| v.session) == Some(session) { slot.take() } else { None }
+        });
+        if let Some(verified) = taken { spawn_admission(server, anchor, endpoints, verified); }
+    });
 }
 
 /// Producao: resolve o servidor oficial. Somente IPv4 (mesma familia do HBBS publicado).

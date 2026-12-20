@@ -36,8 +36,11 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     let ctx = crate::drg_c1_windows::client_context()?;
     let rs_key = Config::get_option("key");
     // Rede local primeiro (P2P): sem endereco local, a sessao segue pelo HBBR.
-    let lan = crate::drg_c2_windows::lan_address(&ctx.binding, &ctx.identity, &ctx.anchor,
-        &ctx.endpoints, peer).await.unwrap_or(None);
+    let lan = match timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
+        &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer)).await {
+        Ok(Ok(addr)) => addr,
+        _ => None,
+    };
     let mut req = RendezvousMessage::new();
     req.set_request_relay(RequestRelay {
         id: peer.to_owned(),
