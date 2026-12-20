@@ -67,7 +67,19 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     let direct = match lan {
         Some(addr) => {
             let reply = initiated.reply.write_to_bytes().map_err(|_| "p2p_encode".to_owned())?;
-            crate::drg_c2_windows::direct_stream(addr, &reply).await.ok()
+            // O receptor so conhece a sessao quando o aviso do HBBS chega: repete a tentativa por ate 2 s.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            let mut found = None;
+            loop {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() { break; }
+                if let Ok(Ok(stream)) = timeout(left, crate::drg_c2_windows::direct_stream(addr, &reply)).await {
+                    found = Some(stream);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            found
         }
         None => None,
     };
