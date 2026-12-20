@@ -310,8 +310,15 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
 }
 
 async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Result<()> {
-    let (binding, identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
-        &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+    let loaded = crate::drg_provisioning_windows::load_installed_binding_v2(&settings.anchor, &Config::get_id());
+    if matches!(loaded, Err("binding_not_current")) && settings.endpoints.is_production() {
+        // Vinculo vencido: pede a recuperacao (aprovacao administrativa na Central) e aguarda antes de nova tentativa.
+        let rid = Config::get_id();
+        let _ = hbb_common::tokio::task::spawn_blocking(move || crate::drg_onboarding_windows::renew_binding(&rid)).await;
+        hbb_common::tokio::time::sleep(RENEW_RETRY).await;
+        return Err("binding_recovery_pending".into());
+    }
+    let (binding, identity) = loaded.map_err(str::to_owned)?;
     // Socket local no mesmo escopo do destino: loopback em producao, interface livre no laboratorio.
     let local = if settings.endpoints.hbbs.ip().is_loopback() { "127.0.0.1" } else { "0.0.0.0" };
     let socket = UdpSocket::bind((local, 0)).await.map_err(|_| "c1_bind".to_owned())?;
@@ -446,8 +453,8 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
     result
 }
 
-/// Renovar o vinculo quando faltar menos que este prazo para o vencimento (a Central renova a partir de 12 h).
-const RENEW_BEFORE_SECS: u64 = 6 * 3600;
+/// Renovar o vinculo quando faltar menos que este prazo para o vencimento (a Central renova a partir de 8 dias).
+const RENEW_BEFORE_SECS: u64 = 7 * 86400;
 /// Intervalo minimo entre tentativas de renovacao (Central indisponivel nao gera trafego continuo).
 const RENEW_RETRY: Duration = Duration::from_secs(300);
 

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 const DOMAIN: &[u8] = b"DRGinfo/MEL023/provisioning/v2\0";
 const MAX: u64 = i64::MAX as u64;
-const TTL: u64 = 86400;
+const TTL: u64 = 30 * 86400;
 type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
