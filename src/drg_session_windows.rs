@@ -10,6 +10,7 @@ use crate::ipc::Data;
 use hbb_common::{
     bail, config::Config, log, rendezvous_proto::*,
     tokio::{self, net::{TcpListener, TcpStream}, time::timeout},
+    protobuf::Message as _,
     ResultType, Stream,
 };
 use std::time::Duration;
@@ -34,6 +35,9 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     let conn_type = if file_transfer { ConnType::FILE_TRANSFER } else { ConnType::DEFAULT_CONN };
     let ctx = crate::drg_c1_windows::client_context()?;
     let rs_key = Config::get_option("key");
+    // Rede local primeiro (P2P): sem endereco local, a sessao segue pelo HBBR.
+    let lan = crate::drg_c2_windows::lan_address(&ctx.binding, &ctx.identity, &ctx.anchor,
+        &ctx.endpoints, peer).await.unwrap_or(None);
     let mut req = RendezvousMessage::new();
     req.set_request_relay(RequestRelay {
         id: peer.to_owned(),
@@ -57,8 +61,18 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     if id != peer {
         return Err("peer_identity_mismatch".into());
     }
-    let stream = crate::drg_c2_windows::initiator_stream(&ctx.binding, &ctx.identity, &ctx.endpoints,
-        peer, relay, conn_type).await?;
+    let direct = match lan {
+        Some(addr) => {
+            let reply = initiated.reply.write_to_bytes().map_err(|_| "p2p_encode".to_owned())?;
+            crate::drg_c2_windows::direct_stream(addr, &reply).await.ok()
+        }
+        None => None,
+    };
+    let stream = match direct {
+        Some(stream) => stream,
+        None => crate::drg_c2_windows::initiator_stream(&ctx.binding, &ctx.identity, &ctx.endpoints,
+            peer, relay, conn_type).await?,
+    };
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|_| "bridge_bind".to_owned())?;
     let port = listener.local_addr().map_err(|_| "bridge_addr".to_owned())?.port();
     let mut token = [0u8; 32];

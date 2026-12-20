@@ -94,6 +94,7 @@ try {
     }
     # Remover apenas atalhos corporativos criados para este executavel,
     # antes de excluir a pasta do aplicativo. A pasta DRGinfo so sera removida se vazia.
+    Get-NetFirewallRule -Group 'DRGinfo Acesso Remoto P2P' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Remove-DRGShortcut $desktopShortcut
     Remove-DRGShortcut $startMenuShortcut
     if (Test-Path -LiteralPath $startMenuFolder -PathType Container) {

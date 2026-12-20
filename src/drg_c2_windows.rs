@@ -4,9 +4,9 @@
 use crate::drg_c1_windows::Endpoints;
 use crate::drg_authorization::{central::Central, directory_v2, grant_v2_wire::{self as wire_v2, BindingRef, GRANT_LEN},
     identity::DeviceIdentity, negotiation::Negotiation, provisioning_v2::BindingV2 as Binding, Operation};
-use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*,
+use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*, AddrMangle,
     tokio::{net::TcpStream, time::timeout}, Stream};
-use std::time::Duration;
+use std::{net::{IpAddr, SocketAddr}, time::Duration};
 use uuid::Uuid;
 type Result<T> = std::result::Result<T, String>;
 const LIMIT: usize = 4096;
@@ -145,6 +145,45 @@ pub(crate) async fn admit_initiator(binding: &Binding, identity: &DeviceIdentity
         target_id, relay.session, relay.receipt_digest, conn_type).await
 }
 
+/// Iniciador: endereco da rede local do receptor (PunchHole com FetchLocalAddr no HBBS). None quando
+/// o receptor nao oferece conexao direta; a sessao segue pelo HBBR.
+pub(crate) async fn lan_address(binding: &Binding, identity: &DeviceIdentity, anchor: &[u8;32],
+    ep: &Endpoints, target_id: &str) -> Result<Option<SocketAddr>> {
+    let mut msg = RendezvousMessage::new();
+    msg.set_punch_hole_request(PunchHoleRequest {
+        id: target_id.to_owned(), licence_key: Config::get_option("key"), ..Default::default()
+    });
+    let reply = initiate(binding, identity, anchor, ep, target_id, msg).await?.reply;
+    let p = match reply.union {
+        Some(rendezvous_message::Union::PunchHoleResponse(p)) if p.is_local => p,
+        _ => return Ok(None),
+    };
+    let addr = AddrMangle::decode(&p.socket_addr);
+    let rede_local = match addr.ip() {
+        IpAddr::V4(v4) => v4.is_private() && !v4.is_loopback(),
+        IpAddr::V6(_) => false,
+    };
+    Ok((rede_local && addr.port() == crate::drg_c1_windows::DIRECT_PORT).then_some(addr))
+}
+
+/// Iniciador: conexao direta com o receptor na rede local. Envia o RelayResponse do HBBS (comprovante
+/// que o receptor verifica com rs_pk) e so aceita a sessao com confirmacao explicita.
+pub(crate) async fn direct_stream(addr: SocketAddr, reply: &[u8]) -> Result<Stream> {
+    let tcp = timeout(Duration::from_secs(2), TcpStream::connect(addr)).await
+        .map_err(|_| "p2p_connect_timeout".to_owned())?.map_err(|_| "p2p_connect".to_owned())?;
+    tcp.set_nodelay(true).ok();
+    let local = tcp.local_addr().map_err(|_| "p2p_local_addr".to_owned())?;
+    let mut stream = Stream::from(tcp, local);
+    let mut frame = b"DRG24P2P".to_vec();
+    frame.extend_from_slice(reply);
+    timeout(WAIT, stream.send_bytes(frame.into())).await.map_err(|_| "p2p_send_timeout".to_owned())?
+        .map_err(|_| "p2p_send".to_owned())?;
+    let ack = timeout(WAIT, stream.next()).await.map_err(|_| "p2p_ack_timeout".to_owned())?
+        .ok_or("p2p_closed")?.map_err(|_| "p2p_receive".to_owned())?;
+    if &ack[..] != [1u8].as_slice() { return Err("p2p_refused".into()); }
+    Ok(stream)
+}
+
 /// Stream do solicitante admitido no D1, pronto para o fluxo de sessao (substitui create_relay).
 pub(crate) async fn initiator_stream(binding: &Binding, identity: &DeviceIdentity, ep: &Endpoints,
     target_id: &str, relay: &RelayAdmission, conn_type: ConnType) -> Result<Stream> {
@@ -219,6 +258,7 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
         Some(rendezvous_message::Union::FetchLocalAddr(p)) => {
             let mut m = RendezvousMessage::new();
             m.set_local_addr(LocalAddr { id: own, socket_addr: p.socket_addr, relay_server: p.relay_server,
+                local_addr: AddrMangle::encode(crate::drg_c1_windows::direct_local_addr(ep.hbbs)).into(),
                 ..Default::default() });
             m
         }

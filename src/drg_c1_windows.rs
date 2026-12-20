@@ -4,8 +4,9 @@
 use crate::drg_authorization::{central::Central, identity::DeviceIdentity,
     provisioning_v2::BindingV2 as Binding, registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
-    rendezvous_proto::*, tokio::{net::UdpSocket, time::{timeout, timeout_at, Instant}}};
-use std::{sync::OnceLock, time::Duration};
+    rendezvous_proto::*, tokio::{self, net::{TcpListener, TcpStream, UdpSocket}, time::{timeout, timeout_at, Instant}},
+    Stream};
+use std::{net::{IpAddr, SocketAddr}, sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex, OnceLock}, time::Duration};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -445,6 +446,101 @@ pub(crate) async fn run(server: crate::server::ServerPtr) {
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }
 
+/// Conexao direta na rede local (P2P): porta fixa do receptor, liberada no firewall da rede privada.
+pub(crate) const DIRECT_PORT: u16 = 21118;
+const DIRECT_MAGIC: &[u8; 8] = b"DRG24P2P";
+const DIRECT_WAIT: Duration = Duration::from_secs(5);
+const DIRECT_MAX_INFLIGHT: usize = 16;
+static DIRECT_READY: AtomicBool = AtomicBool::new(false);
+static DIRECT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Sessao ja admitida pela via direta: o comprovante de uso unico nao e aceito de novo.
+static DIRECT_USED: Mutex<Option<[u8; 16]>> = Mutex::new(None);
+
+/// Endereco anunciado ao iniciador no LocalAddr. Sem escuta, anuncia loopback, que o iniciador
+/// recusa como rede local: a sessao segue pelo HBBR sem esperar o prazo do HBBS.
+pub(crate) fn direct_local_addr(hbbs: SocketAddr) -> SocketAddr {
+    if !DIRECT_READY.load(Ordering::SeqCst) {
+        return SocketAddr::new(IpAddr::from([127, 0, 0, 1]), DIRECT_PORT);
+    }
+    let lan = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect(hbbs).and_then(|_| s.local_addr()))
+        .map(|a| a.ip());
+    match lan {
+        Ok(ip) => SocketAddr::new(ip, DIRECT_PORT),
+        Err(_) => SocketAddr::new(IpAddr::from([127, 0, 0, 1]), DIRECT_PORT),
+    }
+}
+
+/// Escuta permanente na rede local. Cada conexao precisa apresentar o comprovante HBBS da sessao
+/// pendente (mesmo RelayResponse que o HBBR exigiria), verificado com rs_pk e nao reutilizavel.
+async fn run_direct(server: crate::server::ServerPtr) {
+    let listener = match TcpListener::bind(("0.0.0.0", DIRECT_PORT)).await {
+        Ok(l) => l,
+        Err(_) => { log::warn!("DRGinfo P2P: porta {DIRECT_PORT} indisponivel; sessoes seguem pelo HBBR"); return; }
+    };
+    DIRECT_READY.store(true, Ordering::SeqCst);
+    loop {
+        let Ok((tcp, addr)) = listener.accept().await else { continue; };
+        if DIRECT_INFLIGHT.fetch_add(1, Ordering::SeqCst) >= DIRECT_MAX_INFLIGHT {
+            DIRECT_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let server = server.clone();
+        tokio::spawn(async move {
+            if let Err(e) = admit_direct(server, tcp, addr).await { log::trace!("DRGinfo P2P: {e}"); }
+            DIRECT_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+async fn admit_direct(server: crate::server::ServerPtr, tcp: TcpStream, addr: SocketAddr) -> Result<()> {
+    tcp.set_nodelay(true).ok();
+    let mut stream = Stream::from(tcp, addr);
+    let frame = timeout(DIRECT_WAIT, stream.next()).await.map_err(|_| "p2p_timeout".to_owned())?
+        .ok_or("p2p_closed")?.map_err(|_| "p2p_receive".to_owned())?;
+    if frame.len() < DIRECT_MAGIC.len() || &frame[..DIRECT_MAGIC.len()] != DIRECT_MAGIC {
+        return Err("p2p_magic".into());
+    }
+    let rr = match RendezvousMessage::parse_from_bytes(&frame[DIRECT_MAGIC.len()..])
+        .map_err(|_| "p2p_protobuf".to_owned())?.union {
+        Some(rendezvous_message::Union::RelayResponse(rr)) => rr,
+        _ => return Err("p2p_not_receipt".into()),
+    };
+    let settings = SETTINGS.get().ok_or("p2p_settings")?;
+    let pending = (*PENDING_RELAY.lock().map_err(|_| "receipt_state".to_owned())?).ok_or("p2p_no_request")?;
+    let session = uuid::Uuid::parse_str(&rr.uuid).map_err(|_| "p2p_session".to_owned())?;
+    if *session.as_bytes() != pending.session { return Err("p2p_session_mismatch".into()); }
+    let (binding, _identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
+        &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
+    let rs_pk = crate::common::get_rs_pk(&Config::get_option("key"))
+        .ok_or_else(|| "rs_pk_unavailable".to_owned())?.0;
+    let relay: SocketAddr = rr.relay_server.parse().map_err(|_| "p2p_relay".to_owned())?;
+    if settings.endpoints.is_production() && relay.port() != PRODUCTION_HBBR_PORT {
+        return Err("p2p_relay_port".into());
+    }
+    let exp = crate::drg_authorization::relay_receipt::ReceiptExpectation {
+        audience: binding.hbbr_audience(), session,
+        first: uuid::Uuid::from_bytes(pending.initiator), second: binding.subject(),
+        port: relay.port(), now: wall()?,
+    };
+    let auth = crate::drg_d1_windows::digest_from_relay_response(&rr, &rs_pk, &exp).map_err(|e| e.to_string())?;
+    let initiator_id = rr.id().to_owned();
+    if initiator_id.is_empty()
+        || crate::drg_authorization::relay_receipt::initiator_id_digest(&initiator_id) != auth.initiator_id_digest {
+        return Err("p2p_initiator_id".into());
+    }
+    {
+        let mut used = DIRECT_USED.lock().map_err(|_| "receipt_state".to_owned())?;
+        if *used == Some(pending.session) { return Err("p2p_receipt_reused".into()); }
+        *used = Some(pending.session);
+    }
+    stream.send_bytes(vec![1u8].into()).await.map_err(|_| "p2p_ack".to_owned())?;
+    let meta = crate::server::ConnectionMeta {
+        control_permissions: None, controlled_context: None, expected_peer_id: Some(initiator_id),
+    };
+    crate::server::create_admitted_connection(server, stream, addr, meta).await.map_err(|e| e.to_string())
+}
+
 /// Producao: resolve o servidor oficial. Somente IPv4 (mesma familia do HBBS publicado).
 async fn production_endpoints() -> Result<Endpoints> {
     let ip = hbb_common::tokio::net::lookup_host((PRODUCTION_HOST, PRODUCTION_HBBS_PORT)).await
@@ -468,6 +564,7 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
     if !settings.endpoints.is_production() || settings.anchor != anchor {
         return Err("settings_not_production".into());
     }
+    tokio::spawn(run_direct(server.clone()));
     let result = run_once(settings, server).await;
     // Registro interrompido: a interface volta a "Conectando".
     Config::reset_online();

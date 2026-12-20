@@ -294,6 +294,9 @@ try {
     Start-Sleep -Seconds 1
   }
   if ($status -ne 'Running') { throw "Servico nao atingiu Running: $status" }
+  # Conexao direta na rede local (P2P): entrada TCP 21118 somente deste executavel e da sub-rede local.
+  Remove-NetFirewallRule -Group 'DRGinfo Acesso Remoto P2P' -ErrorAction SilentlyContinue
+  New-NetFirewallRule -Group 'DRGinfo Acesso Remoto P2P' -DisplayName 'DRGinfo P2P rede local' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 21118 -RemoteAddress LocalSubnet -Program $InstalledExe -Profile Any | Out-Null
   # Registro em Aplicativos instalados (ARP) e desinstalador separado
   # do diretorio do aplicativo para possibilitar exclusao dos binarios.
   $uninstallSource = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'Desinstalar-DRGinfo-AcessoRemoto.ps1'
