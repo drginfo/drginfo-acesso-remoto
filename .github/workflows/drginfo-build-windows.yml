@@ -211,6 +211,11 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
+      - name: Instalar unzip (runner sem unzip no PATH do bash)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install unzip -y --no-progress
+
       - name: Install flutter
         id: flutter
         # arm64 builds with FLUTTER_WINDOWS_ARM_VERSION (>=3.44); x64 stays on FLUTTER_VERSION.
