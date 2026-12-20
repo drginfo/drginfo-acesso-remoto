@@ -453,8 +453,8 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
     result
 }
 
-/// Renovar o vinculo quando faltar menos que este prazo para o vencimento (a Central renova a partir de 8 dias).
-const RENEW_BEFORE_SECS: u64 = 7 * 86400;
+/// Renovar o vinculo na reconexao quando faltarem 25 dias ou menos (nova geracao de 30 dias). Igual a RENEW_WINDOW da Central.
+const RENEW_BEFORE_SECS: u64 = 25 * 86400;
 /// Intervalo minimo entre tentativas de renovacao (Central indisponivel nao gera trafego continuo).
 const RENEW_RETRY: Duration = Duration::from_secs(300);
 
