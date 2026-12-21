@@ -35,10 +35,11 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     let conn_type = if file_transfer { ConnType::FILE_TRANSFER } else { ConnType::DEFAULT_CONN };
     let ctx = crate::drg_c1_windows::client_context()?;
     let rs_key = Config::get_option("key");
+    let session = uuid::Uuid::new_v4().to_string();
     let mut req = RendezvousMessage::new();
     req.set_request_relay(RequestRelay {
         id: peer.to_owned(),
-        uuid: uuid::Uuid::new_v4().to_string(),
+        uuid: session.clone(),
         secure: true,
         // Chave publica do HBBS (licenca do upstream): o HBBS recusa o pedido sem ela.
         licence_key: rs_key.clone(),
@@ -46,13 +47,23 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
         ..Default::default()
     });
     // Descoberta LAN e RequestRelay em paralelo: sem endereco local, a sessao segue pelo HBBR.
-    let lan_probe = timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
-        &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer));
-    let (lan_result, initiated) = hbb_common::tokio::join!(lan_probe,
+    let lan_probe = async {
+        let t = std::time::Instant::now();
+        let r = timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
+            &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer)).await;
+        (t.elapsed().as_millis(), r)
+    };
+    let (probe, initiated) = hbb_common::tokio::join!(lan_probe,
         crate::drg_c2_windows::initiate(&ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer, req));
+    let (t_lan, lan_result) = probe;
     let lan = match lan_result {
-        Ok(Ok(addr)) => addr,
-        _ => None,
+        Ok(Ok(addr)) => {
+            log::info!("DRGinfo P2P [{}]: sonda LAN {t_lan} ms, endereco {}.", &session[..8],
+                if addr.is_some() { "aceito" } else { "ausente" });
+            addr
+        }
+        Ok(Err(e)) => { log::info!("DRGinfo P2P [{}]: sonda LAN erro ({e}) em {t_lan} ms.", &session[..8]); None }
+        Err(_) => { log::info!("DRGinfo P2P [{}]: sonda LAN expirou em {t_lan} ms (limite 3 s).", &session[..8]); None }
     };
     let initiated = initiated?;
     let relay = initiated.relay.as_ref().ok_or_else(|| "c2_relay_missing".to_owned())?;

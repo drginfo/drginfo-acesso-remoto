@@ -4,7 +4,7 @@
 use crate::drg_c1_windows::Endpoints;
 use crate::drg_authorization::{central::Central, directory_v2, grant_v2_wire::{self as wire_v2, BindingRef, GRANT_LEN},
     identity::DeviceIdentity, negotiation::Negotiation, provisioning_v2::BindingV2 as Binding, Operation};
-use hbb_common::{config::Config, protobuf::Message as _, rendezvous_proto::*, AddrMangle,
+use hbb_common::{config::Config, log, protobuf::Message as _, rendezvous_proto::*, AddrMangle,
     tokio::{net::TcpStream, time::timeout}, Stream};
 use std::{net::{IpAddr, SocketAddr}, time::Duration};
 use uuid::Uuid;
@@ -90,9 +90,13 @@ pub(crate) async fn initiate(binding: &Binding, identity: &DeviceIdentity, ancho
     };
     let payload = msg.write_to_bytes().map_err(|_| "c2_encode".to_owned())?;
     check_endpoints(ep)?;
+    let t0 = std::time::Instant::now();
     let resolved = directory_v2::lookup_via(ep.central, anchor, identity, binding, target_id).await?;
+    let t_central = t0.elapsed().as_millis();
     let req = Negotiation::request(binding.hbbs_audience(), binding.subject(), resolved.target_subject, operation, payload)?;
     let reply = exchange(binding, identity, ep, req, resolved.target_ref).await?;
+    log::info!("DRGinfo C2 {}: Central {t_central} ms; HBBS e receptor {} ms.",
+        if session.is_none() { "sonda LAN" } else { "relay" }, t0.elapsed().as_millis() - t_central);
     // No relay, o comprovante e verificado antes de qualquer admissao. Falha encerra sem fallback.
     let relay = match (&reply.union, session) {
         (Some(rendezvous_message::Union::PunchHoleResponse(_)), None) => None,
@@ -156,14 +160,20 @@ pub(crate) async fn lan_address(binding: &Binding, identity: &DeviceIdentity, an
     let reply = initiate(binding, identity, anchor, ep, target_id, msg).await?.reply;
     let p = match reply.union {
         Some(rendezvous_message::Union::PunchHoleResponse(p)) if p.is_local() => p,
-        _ => return Ok(None),
+        _ => { log::info!("DRGinfo P2P: sonda LAN sem endereco local (resposta sem is_local)."); return Ok(None); }
     };
     let addr = AddrMangle::decode(&p.socket_addr);
     let rede_local = match addr.ip() {
         IpAddr::V4(v4) => v4.is_private() && !v4.is_loopback(),
         IpAddr::V6(_) => false,
     };
-    Ok((rede_local && addr.port() == crate::drg_c1_windows::DIRECT_PORT).then_some(addr))
+    let motivo = if !rede_local { "endereco_nao_privado" }
+        else if addr.port() != crate::drg_c1_windows::DIRECT_PORT { "porta_diferente" } else { "" };
+    if !motivo.is_empty() {
+        log::info!("DRGinfo P2P: endereco local descartado ({motivo}).");
+        return Ok(None);
+    }
+    Ok(Some(addr))
 }
 
 /// Iniciador: conexao direta com o receptor na rede local. Envia o RelayResponse do HBBS (comprovante
@@ -254,6 +264,12 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
     let original = RendezvousMessage::parse_from_bytes(raw.get(48..).ok_or("c2_invalid_forward")?)
         .map_err(|_| "c2_invalid_forward_protobuf".to_owned())?;
     let own = binding.rustdesk_id().to_owned();
+    let label = match &original.union {
+        Some(rendezvous_message::Union::FetchLocalAddr(_)) => "sonda LAN",
+        Some(rendezvous_message::Union::RequestRelay(_)) => "relay",
+        _ => "punch",
+    };
+    let listening = crate::drg_c1_windows::direct_listening();
     let reply = match original.union {
         Some(rendezvous_message::Union::FetchLocalAddr(p)) => {
             let mut m = RendezvousMessage::new();
@@ -284,8 +300,13 @@ pub(crate) async fn serve_forwarded(binding: &Binding, identity: &DeviceIdentity
         }
         _ => return Err("c2_invalid_forward".into()),
     };
+    let t0 = std::time::Instant::now();
     let (peer, peer_ref) = resolve_peer(binding, identity, anchor, ep, forwarded.clone()).await?;
-    respond(binding, identity, ep, peer, peer_ref, forwarded, reply).await
+    let t_central = t0.elapsed().as_millis();
+    let out = respond(binding, identity, ep, peer, peer_ref, forwarded, reply).await;
+    log::info!("DRGinfo C2 receptor {label}: Central {t_central} ms; resposta {} ms; escuta direta {}.",
+        t0.elapsed().as_millis() - t_central, if listening { "pronta" } else { "indisponivel" });
+    out
 }
 
 fn wall() -> Result<u64> { Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_| "invalid_clock")?.as_secs()) }

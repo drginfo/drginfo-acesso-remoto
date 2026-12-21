@@ -453,6 +453,8 @@ const DIRECT_WAIT: Duration = Duration::from_secs(5);
 const DIRECT_MAX_INFLIGHT: usize = 16;
 static DIRECT_READY: AtomicBool = AtomicBool::new(false);
 static DIRECT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Um unico listener por processo. Liberada ao sair de run_direct (bind falho, termino ou panic).
+static DIRECT_RUNNING: AtomicBool = AtomicBool::new(false);
 /// Comprovantes verificados aguardando a conexao direta, um por sessao. Cada um e consumido uma vez.
 static HELD: Mutex<Vec<VerifiedReceipt>> = Mutex::new(Vec::new());
 const DIRECT_HOLD: Duration = Duration::from_secs(2);
@@ -472,14 +474,32 @@ pub(crate) fn direct_local_addr(hbbs: SocketAddr) -> SocketAddr {
     }
 }
 
+struct DirectRelease;
+
+impl Drop for DirectRelease {
+    fn drop(&mut self) {
+        DIRECT_READY.store(false, Ordering::SeqCst);
+        DIRECT_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn start_direct(server: crate::server::ServerPtr) {
+    if DIRECT_RUNNING.swap(true, Ordering::SeqCst) { return; }
+    tokio::spawn(run_direct(server));
+}
+
+pub(crate) fn direct_listening() -> bool { DIRECT_READY.load(Ordering::SeqCst) }
+
 /// Escuta permanente na rede local. Cada conexao precisa apresentar o comprovante HBBS da sessao
 /// pendente (mesmo RelayResponse que o HBBR exigiria), verificado com rs_pk e nao reutilizavel.
 async fn run_direct(server: crate::server::ServerPtr) {
+    let _release = DirectRelease;
     let listener = match TcpListener::bind(("0.0.0.0", DIRECT_PORT)).await {
         Ok(l) => l,
-        Err(_) => { log::warn!("DRGinfo P2P: porta {DIRECT_PORT} indisponivel; sessoes seguem pelo HBBR"); return; }
+        Err(_) => { log::warn!("DRGinfo P2P: porta {DIRECT_PORT} indisponivel; nova tentativa na proxima reconexao"); return; }
     };
     DIRECT_READY.store(true, Ordering::SeqCst);
+    log::info!("DRGinfo P2P: escuta direta ativa na porta {DIRECT_PORT}.");
     loop {
         let Ok((tcp, addr)) = listener.accept().await else { continue; };
         if DIRECT_INFLIGHT.fetch_add(1, Ordering::SeqCst) >= DIRECT_MAX_INFLIGHT {
@@ -488,7 +508,10 @@ async fn run_direct(server: crate::server::ServerPtr) {
         }
         let server = server.clone();
         tokio::spawn(async move {
-            if let Err(e) = admit_direct(server, tcp, addr).await { log::trace!("DRGinfo P2P: {e}"); }
+            match admit_direct(server, tcp, addr).await {
+                Ok(()) => log::info!("DRGinfo P2P: conexao direta admitida."),
+                Err(e) => hbb_common::throttled_log!(Duration::from_secs(60), warn, "DRGinfo P2P: admissao direta recusada ({e})"),
+            }
             DIRECT_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
         });
     }
@@ -576,7 +599,7 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
     if !settings.endpoints.is_production() || settings.anchor != anchor {
         return Err("settings_not_production".into());
     }
-    tokio::spawn(run_direct(server.clone()));
+    start_direct(server.clone());
     let result = run_once(settings, server).await;
     // Registro interrompido: a interface volta a "Conectando".
     Config::reset_online();
