@@ -49,7 +49,7 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     // Descoberta LAN e RequestRelay em paralelo: sem endereco local, a sessao segue pelo HBBR.
     let lan_probe = async {
         let t = std::time::Instant::now();
-        let r = timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
+        let r = timeout(Duration::from_secs(8), crate::drg_c2_windows::lan_address(
             &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer)).await;
         (t.elapsed().as_millis(), r)
     };
@@ -63,7 +63,7 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
             addr
         }
         Ok(Err(e)) => { log::info!("DRGinfo P2P [{}]: sonda LAN erro ({e}) em {t_lan} ms.", &session[..8]); None }
-        Err(_) => { log::info!("DRGinfo P2P [{}]: sonda LAN expirou em {t_lan} ms (limite 3 s).", &session[..8]); None }
+        Err(_) => { log::info!("DRGinfo P2P [{}]: sonda LAN expirou em {t_lan} ms (limite 8 s).", &session[..8]); None }
     };
     let initiated = initiated?;
     let relay = initiated.relay.as_ref().ok_or_else(|| "c2_relay_missing".to_owned())?;
