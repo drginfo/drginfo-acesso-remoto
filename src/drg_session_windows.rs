@@ -35,12 +35,6 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
     let conn_type = if file_transfer { ConnType::FILE_TRANSFER } else { ConnType::DEFAULT_CONN };
     let ctx = crate::drg_c1_windows::client_context()?;
     let rs_key = Config::get_option("key");
-    // Rede local primeiro (P2P): sem endereco local, a sessao segue pelo HBBR.
-    let lan = match timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
-        &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer)).await {
-        Ok(Ok(addr)) => addr,
-        _ => None,
-    };
     let mut req = RendezvousMessage::new();
     req.set_request_relay(RequestRelay {
         id: peer.to_owned(),
@@ -51,8 +45,16 @@ async fn establish(peer: &str, file_transfer: bool) -> Result<Data, String> {
         conn_type: conn_type.into(),
         ..Default::default()
     });
-    let initiated = crate::drg_c2_windows::initiate(&ctx.binding, &ctx.identity, &ctx.anchor,
-        &ctx.endpoints, peer, req).await?;
+    // Descoberta LAN e RequestRelay em paralelo: sem endereco local, a sessao segue pelo HBBR.
+    let lan_probe = timeout(Duration::from_secs(3), crate::drg_c2_windows::lan_address(
+        &ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer));
+    let (lan_result, initiated) = hbb_common::tokio::join!(lan_probe,
+        crate::drg_c2_windows::initiate(&ctx.binding, &ctx.identity, &ctx.anchor, &ctx.endpoints, peer, req));
+    let lan = match lan_result {
+        Ok(Ok(addr)) => addr,
+        _ => None,
+    };
+    let initiated = initiated?;
     let relay = initiated.relay.as_ref().ok_or_else(|| "c2_relay_missing".to_owned())?;
     let signed_id_pk = match &initiated.reply.union {
         Some(rendezvous_message::Union::RelayResponse(rr)) => rr.pk().to_vec(),

@@ -453,8 +453,8 @@ const DIRECT_WAIT: Duration = Duration::from_secs(5);
 const DIRECT_MAX_INFLIGHT: usize = 16;
 static DIRECT_READY: AtomicBool = AtomicBool::new(false);
 static DIRECT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
-/// Comprovante verificado aguardando a conexao direta (DIRECT_HOLD). Consumido uma unica vez.
-static HELD: Mutex<Option<VerifiedReceipt>> = Mutex::new(None);
+/// Comprovantes verificados aguardando a conexao direta, um por sessao. Cada um e consumido uma vez.
+static HELD: Mutex<Vec<VerifiedReceipt>> = Mutex::new(Vec::new());
 const DIRECT_HOLD: Duration = Duration::from_secs(2);
 
 /// Endereco anunciado ao iniciador no LocalAddr. Sem escuta, anuncia loopback, que o iniciador
@@ -507,9 +507,9 @@ async fn admit_direct(server: crate::server::ServerPtr, tcp: TcpStream, addr: So
         Some(rendezvous_message::Union::RelayResponse(rr)) => rr,
         _ => return Err("p2p_not_receipt".into()),
     };
-    let held = (*HELD.lock().map_err(|_| "receipt_state".to_owned())?).clone().ok_or("p2p_no_receipt")?;
     let session = uuid::Uuid::parse_str(&rr.uuid).map_err(|_| "p2p_session".to_owned())?;
-    if *session.as_bytes() != held.session { return Err("p2p_session_mismatch".into()); }
+    let held = HELD.lock().map_err(|_| "receipt_state".to_owned())?
+        .iter().find(|v| &v.session == session.as_bytes()).cloned().ok_or("p2p_no_receipt")?;
     let settings = SETTINGS.get().ok_or("p2p_settings")?;
     let (binding, _identity) = crate::drg_provisioning_windows::load_installed_binding_v2(
         &settings.anchor, &Config::get_id()).map_err(str::to_owned)?;
@@ -523,9 +523,9 @@ async fn admit_direct(server: crate::server::ServerPtr, tcp: TcpStream, addr: So
     let auth = crate::drg_d1_windows::digest_from_relay_response(&rr, &rs_pk, &exp).map_err(|e| e.to_string())?;
     if auth.digest != held.digest { return Err("p2p_receipt_mismatch".into()); }
     {
-        let mut slot = HELD.lock().map_err(|_| "receipt_state".to_owned())?;
-        if slot.as_ref().map(|v| v.session) != Some(held.session) { return Err("p2p_receipt_consumed".into()); }
-        *slot = None;
+        let mut slots = HELD.lock().map_err(|_| "receipt_state".to_owned())?;
+        let pos = slots.iter().position(|v| v.session == held.session).ok_or("p2p_receipt_consumed")?;
+        slots.swap_remove(pos);
     }
     stream.send_bytes(vec![1u8].into()).await.map_err(|_| "p2p_ack".to_owned())?;
     let meta = crate::server::ConnectionMeta {
@@ -542,11 +542,12 @@ fn hold_admission(server: crate::server::ServerPtr, anchor: [u8; 32], endpoints:
         return;
     }
     let session = verified.session;
-    if let Ok(mut slot) = HELD.lock() { *slot = Some(verified); }
+    if let Ok(mut slots) = HELD.lock() { slots.push(verified); }
     hbb_common::tokio::spawn(async move {
         tokio::time::sleep(DIRECT_HOLD).await;
-        let taken = HELD.lock().ok().and_then(|mut slot| {
-            if slot.as_ref().map(|v| v.session) == Some(session) { slot.take() } else { None }
+        let taken = HELD.lock().ok().and_then(|mut slots| {
+            let pos = slots.iter().position(|v| v.session == session)?;
+            Some(slots.swap_remove(pos))
         });
         if let Some(verified) = taken { spawn_admission(server, anchor, endpoints, verified); }
     });
