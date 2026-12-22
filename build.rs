@@ -91,6 +91,7 @@ fn install_android_deps() {
 }
 
 fn main() {
+    drg_build_commit();
     hbb_common::gen_version();
     install_android_deps();
     #[cfg(all(windows, feature = "inline"))]
@@ -107,4 +108,14 @@ fn main() {
         build_android_ifaddrs();
     }
     println!("cargo:rerun-if-changed=build.rs");
+}
+
+fn drg_build_commit() {
+    let commit = std::env::var("GITHUB_SHA").ok().filter(|v| !v.is_empty()).or_else(|| {
+        std::process::Command::new("git").args(["rev-parse", "--short=9", "HEAD"]).output().ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|v| v.trim().to_owned())
+    }).unwrap_or_default();
+    println!("cargo:rustc-env=DRG_BUILD_COMMIT={}", commit);
 }

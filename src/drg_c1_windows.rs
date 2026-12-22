@@ -332,6 +332,14 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
 }
 
 async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Result<()> {
+    let result = run_once_steps(settings, server).await;
+    if let Err(motivo) = &result {
+        log::warn!("op=c1_encerrar resultado=falha motivo={}", motivo);
+    }
+    result
+}
+
+async fn run_once_steps(settings: &Settings, server: &crate::server::ServerPtr) -> Result<()> {
     let loaded = crate::drg_provisioning_windows::load_installed_binding_v2(&settings.anchor, &Config::get_id());
     if matches!(loaded, Err("binding_not_current")) && settings.endpoints.is_production() {
         // Vinculo vencido: pede a recuperacao (aprovacao administrativa na Central) e aguarda antes de nova tentativa.
@@ -348,8 +356,11 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
     let response = register(&socket, settings, server, &binding, &identity, Operation::RegisterPk).await?;
     match response.union {
         Some(rendezvous_message::Union::RegisterPkResponse(r))
-            if r.result.enum_value() == Ok(register_pk_response::Result::OK) => (),
-        _ => return Err("c1_register_pk_denied".into()),
+            if r.result.enum_value() == Ok(register_pk_response::Result::OK) => log::info!("op=c1_registro_pk resultado=ok"),
+        _ => {
+            log::warn!("op=c1_registro_pk resultado=falha motivo=c1_register_pk_denied");
+            return Err("c1_register_pk_denied".into());
+        }
     }
     let mut renewal_attempt: Option<Instant> = None;
     loop {
@@ -361,8 +372,13 @@ async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Res
         let started = Instant::now();
         let response = register(&socket, settings, server, &binding, &identity, Operation::RegisterPeer).await?;
         match response.union {
-            Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => (),
-            _ => return Err("c1_register_peer_denied".into()),
+            Some(rendezvous_message::Union::RegisterPeerResponse(r)) if !r.request_pk => {
+                hbb_common::throttled_log!(std::time::Duration::from_secs(300), info, "op=c1_registro_peer resultado=ok");
+            }
+            _ => {
+                log::warn!("op=c1_registro_peer resultado=falha motivo=c1_register_peer_denied");
+                return Err("c1_register_peer_denied".into());
+            }
         }
         // Estado lido pela interface (IPC OnlineStatus): registro confirmado = pronto.
         Config::update_latency(&format!("{PRODUCTION_HOST}:{PRODUCTION_HBBS_PORT}"),
@@ -600,6 +616,7 @@ pub(crate) async fn run_production(server: &crate::server::ServerPtr, anchor: [u
         return Err("settings_not_production".into());
     }
     start_direct(server.clone());
+    log::info!("op=c1_transicao resultado=iniciado");
     let result = run_once(settings, server).await;
     // Registro interrompido: a interface volta a "Conectando".
     Config::reset_online();

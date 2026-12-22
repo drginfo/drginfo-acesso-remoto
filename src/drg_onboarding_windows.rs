@@ -12,6 +12,15 @@ use crate::drg_identity_windows::{create_association_once, load_binding_v2, load
 
 #[allow(dead_code)]
 pub(crate) fn ensure_operational(rustdesk_id: &str, code: Option<&str>) -> Result<(), &'static str> {
+    let result = ensure_operational_steps(rustdesk_id, code);
+    match result {
+        Ok(()) => log::info!("op=vinculo_garantir resultado=ok codigo_pendente={}", code.is_some()),
+        Err(motivo) => log::warn!("op=vinculo_garantir resultado=falha motivo={}", motivo),
+    }
+    result
+}
+
+fn ensure_operational_steps(rustdesk_id: &str, code: Option<&str>) -> Result<(), &'static str> {
     // 1. Identidade. Presenca verificada primeiro: a chave ja criada e reaproveitada em qualquer retomada.
     let identity = match load_existing()? {
         Some(identity) => identity,
@@ -65,6 +74,15 @@ pub(crate) fn ensure_operational(rustdesk_id: &str, code: Option<&str>) -> Resul
 /// unico e prova de posse; a Central so renova vinculo ainda vigente, autorizado e nao revogado.
 /// Falha nao interrompe o vinculo atual: nova tentativa no proximo ciclo.
 pub(crate) fn renew_binding(rustdesk_id: &str) -> Result<(), &'static str> {
+    let result = renew_binding_steps(rustdesk_id);
+    match result {
+        Ok(()) => log::info!("op=vinculo_renovar resultado=ok"),
+        Err(motivo) => log::warn!("op=vinculo_renovar resultado=falha motivo={}", motivo),
+    }
+    result
+}
+
+fn renew_binding_steps(rustdesk_id: &str) -> Result<(), &'static str> {
     let identity = load_existing()?.ok_or("identity_store_unavailable")?;
     let record = decode_association_record(&read_association()?.ok_or("association_missing")?)?;
     if record.public != identity.public_key() { return Err("association_key_mismatch"); }

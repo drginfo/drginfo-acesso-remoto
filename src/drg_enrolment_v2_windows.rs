@@ -56,6 +56,15 @@ fn post(client: &reqwest::blocking::Client, path: &str, body: &serde_json::Value
 /// `identity` e a identidade DPAPI carregada pelo LocalSystem. `subject` e `rustdesk_id` vem de fonte administrativa.
 #[allow(dead_code)]
 pub(crate) fn enrol(identity: &DeviceIdentity, subject_text: &str, rustdesk_id: &str) -> Result<(), &'static str> {
+    let result = enrol_steps(identity, subject_text, rustdesk_id);
+    match result {
+        Ok(()) => log::info!("op=enrolamento resultado=ok"),
+        Err(motivo) => log::warn!("op=enrolamento resultado=falha motivo={}", motivo),
+    }
+    result
+}
+
+fn enrol_steps(identity: &DeviceIdentity, subject_text: &str, rustdesk_id: &str) -> Result<(), &'static str> {
     let subject = parse_subject(subject_text)?;
     let device_key = identity.public_key();
     let key_hex = hex::encode(device_key);

@@ -14,6 +14,7 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(300);
 const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) async fn run(server: crate::server::ServerPtr) {
+    log::info!("op=producao_iniciar resultado=ok");
     loop {
         // ensure_operational usa Win32 e cliente HTTP bloqueante: roda fora do runtime assincrono.
         let rid = Config::get_id();

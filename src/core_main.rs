@@ -194,6 +194,13 @@ pub fn core_main() -> Option<CoreMainAction> {
             log_name = name;
         }
     }
+    #[cfg(windows)]
+    let persistent_log = crate::drg_diagnostics_windows::init(&log_name);
+    #[cfg(windows)]
+    if !persistent_log {
+        hbb_common::init_log(false, &log_name);
+    }
+    #[cfg(not(windows))]
     hbb_common::init_log(false, &log_name);
 
     // linux uni (url) go here.
