@@ -85,6 +85,7 @@ pub mod drg_authorization;
 // DRGinfo MEL023E3.5.2: custodia Windows (sem ativacao automatica).
 #[cfg(target_os = "windows")]
 mod drg_identity_windows;
+mod drg_audit_v2;
 
 // DRGinfo MEL023E3.5.3: vinculacao administrativa experimental.
 #[cfg(target_os = "windows")]

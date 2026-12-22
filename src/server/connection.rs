@@ -1599,15 +1599,12 @@ impl Connection {
         if self.server_audit_conn.is_empty() {
             return;
         }
-        let url = self.server_audit_conn.clone();
         let mut v = v;
-        v["id"] = json!(Config::get_id());
-        v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
         v["conn_id"] = json!(self.inner.id);
         v["session_id"] = json!(self.lr.session_id);
-        // Unique per record; the api server dedups retried posts by it.
-        v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
-        allow_err!(self.tx_post_seq.send((url, v)));
+        if let Some((url, body)) = crate::drg_audit_v2::audit_envelope("conn", v) {
+            allow_err!(self.tx_post_seq.send((url, body)));
+        }
     }
 
     fn get_files_for_audit(job_type: fs::JobType, mut files: Vec<FileEntry>) -> Vec<(String, i64)> {
@@ -1629,64 +1626,42 @@ impl Connection {
     fn post_file_audit(
         &self,
         r#type: FileAuditType,
-        path: &str,
+        _path: &str,
         files: Vec<(String, i64)>,
-        info: Value,
+        _info: Value,
     ) {
         if self.server_audit_file.is_empty() {
             return;
         }
-        let url = self.server_audit_file.clone();
         let file_num = files.len();
-        let mut files = files;
-        files.sort_by(|a, b| b.1.cmp(&a.1));
-        files.truncate(10);
+        let total_bytes: i64 = files.iter().map(|f| f.1).sum();
         let is_file = files.len() == 1 && files[0].0.is_empty();
-        let mut info = info;
-        info["ip"] = json!(self.ip.clone());
-        info["name"] = json!(self.lr.my_name.clone());
-        info["num"] = json!(file_num);
-        info["files"] = json!(files);
         let v = json!({
-            "id":json!(Config::get_id()),
-            "uuid":json!(crate::encode64(hbb_common::get_uuid())),
-            "peer_id":json!(self.lr.my_id),
-            "conn_id":json!(self.inner.id()),
             "type": r#type as i8,
-            "path":path,
-            "is_file":is_file,
-            "info":json!(info).to_string(),
-            "nonce": uuid::Uuid::new_v4().to_string(),
+            "is_file": is_file,
+            "num": file_num,
+            "total_bytes": total_bytes,
+            "conn_id": self.inner.id(),
         });
-        tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
-        });
+        if let Some((url, body)) = crate::drg_audit_v2::audit_envelope("file", v) {
+            tokio::spawn(async move {
+                allow_err!(Self::post_audit_async(url, body).await);
+            });
+        }
     }
 
-    fn post_alarm_audit(&self, typ: AlarmAuditType, info: Value) {
-        let url = crate::get_audit_server(
-            Config::get_option("api-server"),
-            Config::get_option("custom-rendezvous-server"),
-            "alarm".to_owned(),
-        );
-        if url.is_empty() {
-            return;
-        }
-        let mut v = Value::default();
-        v["id"] = json!(Config::get_id());
-        v["uuid"] = json!(crate::encode64(hbb_common::get_uuid()));
-        v["typ"] = json!(typ as i8);
-        v["info"] = serde_json::Value::String(info.to_string());
-        v["conn_id"] = json!(self.inner.id());
-        v["nonce"] = json!(uuid::Uuid::new_v4().to_string());
+    fn post_alarm_audit(&self, typ: AlarmAuditType, _info: Value) {
+        let mut v = json!({"typ": typ as i8, "conn_id": self.inner.id()});
         if typ == AlarmAuditType::IpWhitelist || typ == AlarmAuditType::IdWhitelist {
             if let Some(audit_ref) = self.conn_audit_ref() {
                 v["conn_audit_ref"] = json!(audit_ref);
             }
         }
-        tokio::spawn(async move {
-            allow_err!(Self::post_audit_async(url, v).await);
-        });
+        if let Some((url, body)) = crate::drg_audit_v2::audit_envelope("alarm", v) {
+            tokio::spawn(async move {
+                allow_err!(Self::post_audit_async(url, body).await);
+            });
+        }
     }
 
     fn post_session_scope_violation_alarm(&self, message: &'static str) {
