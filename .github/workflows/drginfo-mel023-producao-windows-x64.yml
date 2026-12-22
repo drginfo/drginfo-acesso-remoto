@@ -31,6 +31,7 @@ jobs:
       VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
       VCPKG_DEFAULT_TRIPLET: x64-windows-static
       VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+      DRG_PROVISION_ANCHOR_HEX: 4d23e11e3bed31cd9e169b2f297e873d4f5e41e07fdaef1d80ad11344e0182f6
     steps:
       - uses: actions/checkout@v4
         with:

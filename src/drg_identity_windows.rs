@@ -505,7 +505,7 @@ mod binding_v2_store {
                 // autenticada (enrolamento) o substitui; a instalacao inicial continua falhando fechada.
                 Err("invalid_signature") if recovered.is_some() => {
                     crate::drg_authorization::provisioning_v2::check_install(&new, recovered)?;
-                    log::warn!("DRGinfo producao: vinculo local sem assinatura oficial (motivo=invalid_signature) substituido pela recuperacao autenticada (geracao {}).", new.generation());
+                    hbb_common::log::warn!("DRGinfo producao: vinculo local sem assinatura oficial (motivo=invalid_signature) substituido pela recuperacao autenticada (geracao {}).", new.generation());
                 }
                 Err(e) => return Err(e),
             },
@@ -518,7 +518,7 @@ mod binding_v2_store {
         if unsafe { RegSetValueExW(key.0, wide(VALUE_V2).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) } != 0 { return Err("binding_v2_write"); }
         if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
         if read(&key)?.as_deref() != Some(data.as_slice()) { return Err("binding_v2_readback"); }
-        if recovered.is_some() { log::info!("DRGinfo producao: vinculo geracao {} persistido pela recuperacao autenticada.", new.generation()); }
+        if recovered.is_some() { hbb_common::log::info!("DRGinfo producao: vinculo geracao {} persistido pela recuperacao autenticada.", new.generation()); }
         Ok(())
     }
     fn load_at_v2(path: &str, identity_path: &str, anchor: &[u8;32], id: &str) -> Result<(BindingV2, DeviceIdentity)> {
