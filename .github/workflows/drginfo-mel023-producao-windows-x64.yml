@@ -21,3 +21,40 @@ jobs:
       upload-tag: drginfo-mel023-producao-candidato
       publish-update-metadata: false
       windows-x64-only: true
+
+  teste-recuperacao-vinculo:
+    # Executa o teste Windows da recuperacao autenticada (o passo de testes do build nao roda em push).
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: never
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_TRIPLET: x64-windows-static
+      VCPKG_COMMIT_ID: 9e593bb18ea69cc5095e012465dcd675a822ed0d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Toolchain and lockfile
+        shell: pwsh
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Setup vcpkg (same revision as diagnostic pipeline)
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+      - name: Install native dependencies
+        shell: bash
+        run: |
+          "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
+      - name: Run recovery binding test (production code, no lab feature)
+        shell: pwsh
+        run: |
+          cargo test --locked --target x86_64-pc-windows-msvc --lib drg_identity_windows::binding_v2_store::tests::recovery_replaces_foreign_anchor_residual_only_when_authenticated -- --exact --nocapture 2>&1 | Tee-Object -FilePath mel023-recuperacao.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Select-String -Path mel023-recuperacao.log -Pattern '1 passed; 0 failed' -Quiet)) { throw 'Recovery binding test did not pass' }

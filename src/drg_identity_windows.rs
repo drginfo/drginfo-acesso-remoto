@@ -492,14 +492,23 @@ mod binding_v2_store {
         let key = open(path, true)?;
         let mut data = signature.to_vec(); data.extend_from_slice(raw);
         match read(&key)? {
-            Some(old) => {
-                let prior = historical(&old, anchor, &identity, id)?;
-                if !transition(&prior, &new)? {
-                    // Re-flush an idempotent retry, including after a failed flush.
-                    if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
-                    return Ok(());
+            Some(old) => match historical(&old, anchor, &identity, id) {
+                Ok(prior) => {
+                    if !transition(&prior, &new)? {
+                        // Re-flush an idempotent retry, including after a failed flush.
+                        if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
+                        return Ok(());
+                    }
                 }
-            }
+                // Registro local sem assinatura da ancora oficial (ex.: residuo de laboratorio): nao e
+                // vinculo anterior autenticado, logo nao protege contra rollback. Somente a recuperacao
+                // autenticada (enrolamento) o substitui; a instalacao inicial continua falhando fechada.
+                Err("invalid_signature") if recovered.is_some() => {
+                    crate::drg_authorization::provisioning_v2::check_install(&new, recovered)?;
+                    log::warn!("DRGinfo producao: vinculo local sem assinatura oficial (motivo=invalid_signature) substituido pela recuperacao autenticada (geracao {}).", new.generation());
+                }
+                Err(e) => return Err(e),
+            },
             None => {
                 crate::drg_authorization::provisioning_v2::check_install(&new, recovered)?;
             }
@@ -509,6 +518,7 @@ mod binding_v2_store {
         if unsafe { RegSetValueExW(key.0, wide(VALUE_V2).as_ptr(), 0, 3, data.as_ptr(), data.len() as u32) } != 0 { return Err("binding_v2_write"); }
         if unsafe { RegFlushKey(key.0) } != 0 { return Err("binding_v2_flush"); }
         if read(&key)?.as_deref() != Some(data.as_slice()) { return Err("binding_v2_readback"); }
+        if recovered.is_some() { log::info!("DRGinfo producao: vinculo geracao {} persistido pela recuperacao autenticada.", new.generation()); }
         Ok(())
     }
     fn load_at_v2(path: &str, identity_path: &str, anchor: &[u8;32], id: &str) -> Result<(BindingV2, DeviceIdentity)> {
@@ -567,6 +577,34 @@ mod binding_v2_store {
             let (b,key)=load_at_v2(&bp,&ip,&a,"123456789").unwrap();
             assert_eq!(b.generation(),2); assert_eq!(key.public_key(),device);
             println!("OK: v2 install, renewal, concurrency, replay/conflict and local binding");
+        }
+        #[test]
+        fn recovery_replaces_foreign_anchor_residual_only_when_authenticated() {
+            let uuid = uuid::Uuid::new_v4();
+            let ip = format!(r"SOFTWARE\DRGinfo-Identity-V2-Lab-{}", uuid);
+            let bp = format!(r"SOFTWARE\DRGinfo-Binding-V2-Lab-{}", uuid);
+            struct Cleanup(Vec<String>);
+            impl Drop for Cleanup { fn drop(&mut self) { for p in &self.0 { unsafe { RegDeleteKeyExW(HKLM, wide(p).as_ptr(), VIEW64, 0); } } } }
+            let _cleanup = Cleanup(vec![bp.clone(), ip.clone()]);
+            let device = provision_at(&ip).unwrap();
+            let official = signer(); let lab = signer(); let issuer = signer();
+            let t = now().unwrap();
+            let make = |sk: &DeviceIdentity, g:u64| {
+                let raw = serde_json::to_vec(&serde_json::json!({"version":2,"subject":uuid.to_string(),"rustdesk_id":"123456789", "hbbs_audience":"02020202-0202-0202-0202-020202020202","hbbr_audience":"03030303-0303-0303-0303-030303030303","device_key":hex::encode(device),"grant_issuer":hex::encode(issuer.public_key()),"generation":g,"issued_at":t,"not_before":t,"expires":t+600})).unwrap();
+                let mut msg=b"DRGinfo/MEL023/provisioning/v2\0".to_vec(); msg.extend_from_slice(&raw);
+                let sig=sk.sign(&msg).unwrap(); (raw,sig)
+            };
+            let (lr, ls) = make(&lab, 1);
+            let (r2, s2) = make(&official, 2);
+            let (oa, la) = (official.public_key(), lab.public_key());
+            // Residuo de laboratorio: gravado pela ancora de laboratorio (instalacao inicial aceita geracao 1).
+            update_at(&bp, &ip, &lr, &ls, &la, "123456789").unwrap();
+            // Caminho generico (sem recuperacao) continua recusando o residuo e a geracao 2.
+            assert!(update_at(&bp, &ip, &r2, &s2, &oa, "123456789").is_err());
+            // Recuperacao autenticada substitui somente o residuo sem assinatura oficial.
+            update_with(&bp, &ip, &r2, &s2, &oa, "123456789", Some(uuid)).unwrap();
+            let (b, _) = load_at_v2(&bp, &ip, &oa, "123456789").unwrap();
+            assert_eq!(b.generation(), 2);
         }
     }
 }
