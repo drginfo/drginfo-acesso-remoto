@@ -74,6 +74,19 @@ impl BindingV2 {
         Ok(())
     }
 }
+/// Instalacao inicial (sem registro local) aceita somente a geracao 1. A recuperacao autenticada
+/// (enrolamento com desafio de uso unico, prova de posse e HTTPS validado) aceita a geracao vigente
+/// devolvida pela Central, somente para o subject esperado. Com registro local, o rollback continua
+/// sendo verificado por quem chama.
+pub fn check_install(record: &BindingV2, recovered_subject: Option<Uuid>) -> Result<()> {
+    match recovered_subject {
+        None if record.generation() != 1 => Err("binding_v2_initial_generation"),
+        None => Ok(()),
+        Some(subject) if record.subject() == subject => Ok(()),
+        Some(_) => Err("binding_v2_recovery_subject"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +107,19 @@ mod tests {
         assert!(BindingV2::verify_record(&raw, &sig, &[3;32], now).is_err());
         let mut tampered = raw.clone(); tampered.push(b' ');
         assert!(BindingV2::verify_record(&tampered, &sig, &anchor, now).is_err());
+    }
+    #[test]
+    fn install_rule_separates_initial_install_from_authenticated_recovery() {
+        let raw = hex::decode("7b226465766963655f6b6579223a2238313339373730656138376431373566353661333534363663333463376563636362386438613931623465653337613235646636306635623866633962333934222c2265787069726573223a313830303038363430302c2267656e65726174696f6e223a372c226772616e745f697373756572223a2265643439323863363238643163326336656165393033333839303539393536313239353932373361356336336639333633366331343631346163383733376431222c22686262725f61756469656e6365223a2230333033303330332d303330332d303330332d303330332d303330333033303330333033222c22686262735f61756469656e6365223a2230323032303230322d303230322d303230322d303230322d303230323032303230323032222c226973737565645f6174223a313830303030303030302c226e6f745f6265666f7265223a313830303030303030302c22727573746465736b5f6964223a22313233343536373839222c227375626a656374223a2230313031303130312d303130312d303130312d303130312d303130313031303130313031222c2276657273696f6e223a327d").unwrap();
+        let sig: [u8;64] = hex::decode("90e19d7d66e10f5f91d6bebc6caa5f1ada86ba6b53770327b17a2c4d8cf26b2b4854bc52cb4d7ec3f6e97a146a85191ecc51a994d44475ab219930cea7c5e108").unwrap().try_into().unwrap();
+        let anchor: [u8;32] = hex::decode("8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c").unwrap().try_into().unwrap();
+        let b = BindingV2::verify_record(&raw, &sig, &anchor, 1800000000).unwrap();
+        assert_eq!(b.generation(), 7);
+        // Instalacao inicial: somente geracao 1; geracao 7 e recusada sem recuperacao.
+        assert!(check_install(&b, None).is_err());
+        // Recuperacao autenticada: geracao vigente aceita para o subject esperado.
+        assert!(check_install(&b, Some(b.subject())).is_ok());
+        // Subject divergente nao usa a recuperacao, mesmo com assinatura valida.
+        assert!(check_install(&b, Some(Uuid::nil())).is_err());
     }
 }

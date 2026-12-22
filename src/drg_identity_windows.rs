@@ -481,6 +481,9 @@ mod binding_v2_store {
         Ok(true)
     }
     fn update_at(path: &str, identity_path: &str, raw: &[u8], signature: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
+        update_with(path, identity_path, raw, signature, anchor, id, None)
+    }
+    fn update_with(path: &str, identity_path: &str, raw: &[u8], signature: &[u8;64], anchor: &[u8;32], id: &str, recovered: Option<uuid::Uuid>) -> Result<()> {
         let _guard = lock()?;
         let t = now()?;
         let new = BindingV2::verify_record(raw, signature, anchor, t)?;
@@ -498,7 +501,7 @@ mod binding_v2_store {
                 }
             }
             None => {
-                if new.generation() != 1 { return Err("binding_v2_initial_generation"); }
+                crate::drg_authorization::provisioning_v2::check_install(&new, recovered)?;
             }
         }
         new.check_time(now()?)?;
@@ -520,6 +523,9 @@ mod binding_v2_store {
     }
     pub(super) fn install(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
         update_at(PATH, STORE, raw, sig, anchor, id)
+    }
+    pub(super) fn install_recovered(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str, subject: uuid::Uuid) -> Result<()> {
+        update_with(PATH, STORE, raw, sig, anchor, id, Some(subject))
     }
     pub(super) fn load(anchor: &[u8;32], id: &str) -> Result<(BindingV2, DeviceIdentity)> {
         load_at_v2(PATH, STORE, anchor, id)
@@ -567,6 +573,10 @@ mod binding_v2_store {
 #[allow(dead_code)]
 pub(crate) fn install_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<()> {
     binding_v2_store::install(raw,sig,anchor,id)
+}
+#[allow(dead_code)]
+pub(crate) fn install_recovered_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str, subject: uuid::Uuid) -> Result<()> {
+    binding_v2_store::install_recovered(raw,sig,anchor,id,subject)
 }
 #[allow(dead_code)]
 pub(crate) fn load_binding_v2(anchor: &[u8;32], id: &str) -> Result<(crate::drg_authorization::provisioning_v2::BindingV2, DeviceIdentity)> {

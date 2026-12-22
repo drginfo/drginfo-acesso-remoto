@@ -82,7 +82,7 @@ pub(crate) fn enrol(identity: &DeviceIdentity, subject_text: &str, rustdesk_id: 
     let (raw, signature) = parse_record(&post(&http, ENROL_PATH, &enrol_body)?)?;
 
     // Verifica assinatura e identidade local pela ancora antes de gravar. Falha fechada.
-    crate::drg_provisioning_windows::install_binding_v2(&raw, &signature, &ANCHOR, rustdesk_id)
+    crate::drg_provisioning_windows::install_recovered_binding_v2(&raw, &signature, &ANCHOR, rustdesk_id, subject)
 }
 
 /// Resgate do codigo de associacao emitido pelo operador (MFA). Devolve o subject canonico.

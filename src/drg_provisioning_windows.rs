@@ -43,6 +43,9 @@ use crate::drg_authorization::provisioning_v2::BindingV2;
 pub(crate) fn install_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str) -> Result<(), &'static str> {
     crate::drg_identity_windows::install_binding_v2(raw,sig,anchor,id)
 }
+pub(crate) fn install_recovered_binding_v2(raw: &[u8], sig: &[u8;64], anchor: &[u8;32], id: &str, subject: [u8; 16]) -> Result<(), &'static str> {
+    crate::drg_identity_windows::install_recovered_binding_v2(raw,sig,anchor,id,uuid::Uuid::from_bytes(subject))
+}
 #[allow(dead_code)]
 pub(crate) fn load_installed_binding_v2(anchor: &[u8;32], id: &str) -> Result<(BindingV2,DeviceIdentity), &'static str> {
     crate::drg_identity_windows::load_binding_v2(anchor,id)
