@@ -2,6 +2,7 @@
 //! HTTPS com validacao de certificado pelo sistema; sem IP como criterio; sem fallback.
 //! A ancora publica do emissor e obrigatoria no build: DRG_PROVISION_ANCHOR_HEX (64 caracteres hex).
 //! Sem essa variavel a compilacao falha. Nao existe valor padrao nem ancora de laboratorio.
+use hbb_common::log;
 use crate::drg_authorization::identity::DeviceIdentity;
 use crate::drg_enrolment_v2::{association_message, code_digest, enrolment_message, normalize_code, parse_anchor_hex, parse_challenge, parse_record, parse_subject, parse_subject_response, recover_message};
 use std::{io::Read, time::Duration};

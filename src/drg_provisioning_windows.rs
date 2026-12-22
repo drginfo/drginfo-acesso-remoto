@@ -1,4 +1,5 @@
 //! Vinculacao experimental; nao ativada no servico nem no IPC.
+use hbb_common::log;
 use crate::drg_authorization::{identity::DeviceIdentity, provisioning::Binding};
 
 /// O chamador confiavel fornece o registro assinado e a ancora independente.

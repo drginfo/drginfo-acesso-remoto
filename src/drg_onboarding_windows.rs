@@ -5,6 +5,7 @@
 //! - Nenhuma identidade nova e gerada se a protegida existir, mesmo que o registro falte.
 //! - Registro e chave devem corresponder; divergencia encerra com erro (fail-closed).
 //! - Operacoes so ocorrem apos a verificacao do vinculo pela ancora.
+use hbb_common::log;
 use crate::drg_enrolment_v2::{decode_association_record, encode_association_record, format_uuid, parse_subject, AssocRecord};
 use crate::drg_association_code_windows::discard_code;
 use crate::drg_enrolment_v2_windows::{associate, enrol, recover_subject, ANCHOR};

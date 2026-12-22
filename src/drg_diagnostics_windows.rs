@@ -2,10 +2,10 @@
 //! grava em diretorio padronizado com nome previsivel por componente e limita o tamanho por rotacao.
 //! Qualquer falha aqui devolve false e o chamador mantem o logger padrao; a aplicacao nunca depende do log.
 
-use hbb_common::flexi_logger::{detailed_format, Cleanup, Criterion, FileSpec, Logger, LoggerHandle, Naming, WriteMode};
-use std::{path::PathBuf, sync::OnceLock};
+use hbb_common::log;
+use hbb_common::flexi_logger::{detailed_format, Cleanup, Criterion, FileSpec, Logger, Naming, WriteMode};
+use std::path::PathBuf;
 
-static HANDLE: OnceLock<LoggerHandle> = OnceLock::new();
 const DIR_SUFFIX: &str = r"DRGinfo\Logs";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const KEEP_FILES: usize = 10;
@@ -28,7 +28,7 @@ pub(crate) fn init(component: &str) -> bool {
         .format(detailed_format)
         .rotate(Criterion::Size(MAX_BYTES), Naming::Numbers, Cleanup::KeepLogFiles(KEEP_FILES))
         .start() else { return false };
-    let _ = HANDLE.set(handle);
+    std::mem::forget(handle);
     log::info!(
         "inicio componente={} versao={} commit={} pid={}",
         name,

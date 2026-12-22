@@ -1,6 +1,7 @@
 //! C1 Windows: registro autenticado no HBBS e atendimento de C2/D1 do receptor. Sem fallback.
 //! Laboratorio (feature drg-c1-lab): configuracao por bootstrap_lab. Producao: run_production,
 //! chamado pelo gate depois do vinculo verificado, com destinos fixos da infraestrutura DRGinfo.
+use hbb_common::log;
 use crate::drg_authorization::{central::Central, identity::DeviceIdentity,
     provisioning_v2::BindingV2 as Binding, registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
