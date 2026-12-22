@@ -5,7 +5,6 @@
 //! - Nenhuma identidade nova e gerada se a protegida existir, mesmo que o registro falte.
 //! - Registro e chave devem corresponder; divergencia encerra com erro (fail-closed).
 //! - Operacoes so ocorrem apos a verificacao do vinculo pela ancora.
-use hbb_common::log;
 use crate::drg_enrolment_v2::{decode_association_record, encode_association_record, format_uuid, parse_subject, AssocRecord};
 use crate::drg_association_code_windows::discard_code;
 use crate::drg_enrolment_v2_windows::{associate, enrol, recover_subject, ANCHOR};
@@ -15,8 +14,8 @@ use crate::drg_identity_windows::{create_association_once, load_binding_v2, load
 pub(crate) fn ensure_operational(rustdesk_id: &str, code: Option<&str>) -> Result<(), &'static str> {
     let result = ensure_operational_steps(rustdesk_id, code);
     match result {
-        Ok(()) => log::info!("op=vinculo_garantir resultado=ok codigo_pendente={}", code.is_some()),
-        Err(motivo) => log::warn!("op=vinculo_garantir resultado=falha motivo={}", motivo),
+        Ok(()) => hbb_common::throttled_log!(std::time::Duration::from_secs(300), info, "op=vinculo_garantir resultado=ok codigo_pendente={}", code.is_some()),
+        Err(motivo) => hbb_common::throttled_log!(std::time::Duration::from_secs(60), warn, "op=vinculo_garantir resultado=falha motivo={}", motivo),
     }
     result
 }
@@ -77,8 +76,8 @@ fn ensure_operational_steps(rustdesk_id: &str, code: Option<&str>) -> Result<(),
 pub(crate) fn renew_binding(rustdesk_id: &str) -> Result<(), &'static str> {
     let result = renew_binding_steps(rustdesk_id);
     match result {
-        Ok(()) => log::info!("op=vinculo_renovar resultado=ok"),
-        Err(motivo) => log::warn!("op=vinculo_renovar resultado=falha motivo={}", motivo),
+        Ok(()) => hbb_common::throttled_log!(std::time::Duration::from_secs(300), info, "op=vinculo_renovar resultado=ok"),
+        Err(motivo) => hbb_common::throttled_log!(std::time::Duration::from_secs(60), warn, "op=vinculo_renovar resultado=falha motivo={}", motivo),
     }
     result
 }

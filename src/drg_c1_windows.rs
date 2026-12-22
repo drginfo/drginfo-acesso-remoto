@@ -1,7 +1,6 @@
 //! C1 Windows: registro autenticado no HBBS e atendimento de C2/D1 do receptor. Sem fallback.
 //! Laboratorio (feature drg-c1-lab): configuracao por bootstrap_lab. Producao: run_production,
 //! chamado pelo gate depois do vinculo verificado, com destinos fixos da infraestrutura DRGinfo.
-use hbb_common::log;
 use crate::drg_authorization::{central::Central, identity::DeviceIdentity,
     provisioning_v2::BindingV2 as Binding, registration::Registration, Operation};
 use hbb_common::{config::{Config, REG_INTERVAL}, log, protobuf::Message as _,
@@ -335,7 +334,7 @@ async fn serve_until(socket: &UdpSocket, settings: &Settings, server: &crate::se
 async fn run_once(settings: &Settings, server: &crate::server::ServerPtr) -> Result<()> {
     let result = run_once_steps(settings, server).await;
     if let Err(motivo) = &result {
-        log::warn!("op=c1_encerrar resultado=falha motivo={}", motivo);
+        hbb_common::throttled_log!(std::time::Duration::from_secs(60), warn, "op=c1_encerrar resultado=falha motivo={}", motivo);
     }
     result
 }
@@ -359,7 +358,7 @@ async fn run_once_steps(settings: &Settings, server: &crate::server::ServerPtr) 
         Some(rendezvous_message::Union::RegisterPkResponse(r))
             if r.result.enum_value() == Ok(register_pk_response::Result::OK) => log::info!("op=c1_registro_pk resultado=ok"),
         _ => {
-            log::warn!("op=c1_registro_pk resultado=falha motivo=c1_register_pk_denied");
+            hbb_common::throttled_log!(std::time::Duration::from_secs(60), warn, "op=c1_registro_pk resultado=falha motivo=c1_register_pk_denied");
             return Err("c1_register_pk_denied".into());
         }
     }
@@ -377,7 +376,7 @@ async fn run_once_steps(settings: &Settings, server: &crate::server::ServerPtr) 
                 hbb_common::throttled_log!(std::time::Duration::from_secs(300), info, "op=c1_registro_peer resultado=ok");
             }
             _ => {
-                log::warn!("op=c1_registro_peer resultado=falha motivo=c1_register_peer_denied");
+                hbb_common::throttled_log!(std::time::Duration::from_secs(60), warn, "op=c1_registro_peer resultado=falha motivo=c1_register_peer_denied");
                 return Err("c1_register_peer_denied".into());
             }
         }
